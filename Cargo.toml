@@ -7,14 +7,18 @@ rust-version = "1.100"
 publish = false
 
 [dependencies]
+futures = "0.3"
 jiff = "1.1.1"
 mime_guess = { version = "2", default-features = false }
 percent-encoding = "2"
 rlibadwaita = { path = "../rlibadwaita", features = ["widgets"] }
 rtk = { path = "../rtk", features = ["window"] }
 rustix = { version = "1", features = ["fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
+zbus = "6"
 
 [lints.rust]
 unsafe_code = "deny"

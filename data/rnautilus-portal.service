@@ -1,0 +1,9 @@
+[Unit]
+Description=RNOME file chooser
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.impl.portal.desktop.rnautilus
+ExecStart=rnautilus --portal
+Restart=on-failure

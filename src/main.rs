@@ -1,14 +1,17 @@
 //! The file manager of the RNOME desktop.
 
 mod app;
+mod chooser;
 mod chrome;
 mod entry;
 mod files;
+mod filter;
 mod job;
 mod launch;
 mod loader;
 mod name_dialog;
 mod places;
+mod portal;
 mod tab;
 mod trash;
 mod view;
@@ -39,29 +42,45 @@ fn location_from(argument: OsString) -> Location {
     Location::Folder(path::absolute(&path).unwrap_or(path))
 }
 
+const APP_ID: &str = "org.rnome.Nautilus";
+/// Answers programs that want the user to choose files.
+const PORTAL_OPTION: &str = "--portal";
+/// Shows the window for one such request, which comes from the input.
+const CHOOSER_OPTION: &str = "--choose";
+
 fn main() -> ExitCode {
     let filter = EnvFilter::try_from_env("RNOME_LOG").unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .init();
+    let result = match env::args_os().nth(1) {
+        Some(option) if option == PORTAL_OPTION => portal::run(),
+        Some(option) if option == CHOOSER_OPTION => chooser::run(),
+        _ => show_files(),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            error!(%error, "The file manager could not go on");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn show_files() -> Result<(), Box<dyn std::error::Error>> {
     let mut locations: Vec<Location> = env::args_os().skip(1).map(location_from).collect();
     if locations.is_empty() {
         let home = env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         locations.push(Location::Folder(home));
     }
     let options = WindowOptions {
-        app_id: "org.rnome.Nautilus",
+        app_id: APP_ID,
         size: Size::new(920.0, 600.0),
         min_size: Size::new(380.0, 260.0),
     };
-    match run(options, |waker| Files::new(waker, locations)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            error!(%error, "The file manager could not open");
-            ExitCode::FAILURE
-        }
-    }
+    run(options, |waker| Files::new(waker, locations))?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use rtk::{Point, window::Waker};
 
 use crate::{
     entry::{Entry, Order},
+    filter::Shown,
     loader::{Loader, Wanted},
     places::Location,
 };
@@ -31,6 +32,10 @@ pub struct Tab {
     pub search: Option<String>,
     /// Everything in the folder, in order.
     all: Vec<Entry>,
+    /// Which files can be used here.
+    pub shown: Shown,
+    /// Whether only one file can be selected.
+    pub takes_one: bool,
     /// The files that are shown.
     pub entries: Vec<Entry>,
     pub problem: Option<String>,
@@ -56,6 +61,8 @@ impl Tab {
             forward: Vec::new(),
             search: None,
             all: Vec::new(),
+            shown: Shown::Everything,
+            takes_one: false,
             entries: Vec::new(),
             problem: None,
             is_loading: false,
@@ -169,8 +176,8 @@ impl Tab {
     /// Puts the files in order and leaves the hidden ones out.
     pub fn arrange(&mut self, order: Order, shows_hidden: bool) {
         order.sort(&mut self.all);
-        let shown = self.all.iter().filter(|entry| shows_hidden || !entry.is_hidden);
-        self.entries = shown.cloned().collect();
+        let is_shown = |entry: &&Entry| (shows_hidden || !entry.is_hidden) && self.shown.contains(entry);
+        self.entries = self.all.iter().filter(is_shown).cloned().collect();
         let paths: HashSet<&PathBuf> = self.entries.iter().map(|entry| &entry.path).collect();
         self.selected.retain(|path| paths.contains(path));
         self.cursor.take_if(|path| !paths.contains(path));
@@ -203,6 +210,9 @@ impl Tab {
     }
 
     pub fn select_all(&mut self) {
+        if self.takes_one {
+            return;
+        }
         self.selected = self.entries.iter().map(|entry| entry.path.clone()).collect();
     }
 
@@ -217,7 +227,9 @@ impl Tab {
     /// Selects a file, and with the right keys held also others.
     pub fn select(&mut self, index: usize, is_adding: bool, is_range: bool) {
         let path = self.entries[index].path.clone();
-        if is_range && let Some(start) = self.position(self.anchor.as_ref()) {
+        if self.takes_one {
+            self.select_only(Some(path));
+        } else if is_range && let Some(start) = self.position(self.anchor.as_ref()) {
             let range = start.min(index)..=start.max(index);
             if !is_adding {
                 self.selected.clear();
@@ -260,7 +272,7 @@ impl Tab {
 
     /// Selects the files inside a frame with those selected before, and returns whether that changed anything.
     pub fn select_band(&mut self, indexes: impl Iterator<Item = usize>) -> bool {
-        let Some((_, before)) = &self.band else {
+        let Some((_, before)) = self.band.as_ref().filter(|_| !self.takes_one) else {
             return false;
         };
         let inside = indexes.map(|index| self.entries[index].path.clone());

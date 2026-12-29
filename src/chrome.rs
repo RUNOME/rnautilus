@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rlibadwaita::widgets::{ScrollArea, Style, symbol_button};
+use rlibadwaita::widgets::{FieldEvent, HeaderBar, ScrollArea, Style, TextField, symbol_button};
 use rtk::{
     Align, Color, Rect, Size,
     window::{Id, Ui},
@@ -11,8 +11,13 @@ use rtk::{
 use crate::{
     job::Job,
     places::{Location, Place},
+    tab::{Step, Tab},
 };
 
+pub const SIDEBAR_WIDTH: f32 = 210.0;
+/// Narrower windows show only the files.
+pub const MIN_SIDEBAR_WINDOW: f32 = 620.0;
+const SEARCH_FIELD: &str = "search";
 const PLACE_HEIGHT: f32 = 36.0;
 const PADDING: f32 = 6.0;
 const RADIUS: f32 = 8.0;
@@ -99,7 +104,7 @@ fn path_parts(location: &Location, home: Option<&Path>) -> Vec<(String, Location
 }
 
 /// Draws the path as buttons and returns the folder the user picked.
-pub fn path_bar(ui: &mut Ui, style: &Style, area: Rect, location: &Location) -> Option<Location> {
+fn path_bar(ui: &mut Ui, style: &Style, area: Rect, location: &Location) -> Option<Location> {
     ui.canvas.fill_rounded(area, RADIUS, style.palette.control);
     let area = Rect::new(area.x + PADDING, area.y, area.width - PADDING * 2.0, area.height);
     let home = std::env::home_dir();
@@ -143,6 +148,61 @@ pub fn path_bar(ui: &mut Ui, style: &Style, area: Rect, location: &Location) -> 
         x += width;
     }
     chosen
+}
+
+/// Draws the buttons that go through the folders that were open before.
+pub fn step_buttons(ui: &mut Ui, style: &Style, header: &mut HeaderBar, tab: &mut Tab) {
+    let steps: [(_, _, _, fn(&mut Tab)); 2] = [
+        ("back", "go-previous-symbolic", tab.can_go_back(), Tab::go_back),
+        ("forward", "go-next-symbolic", tab.can_go_forward(), Tab::go_forward),
+    ];
+    for (name, symbol, is_possible, step) in steps {
+        let place = header.place_start(HeaderBar::BUTTON_SIZE);
+        if !is_possible {
+            style.symbol(ui, symbol, place, style.palette.control_hover);
+        } else if symbol_button(ui, style, Id::new(name), place, symbol, false).is_clicked {
+            step(tab);
+            ui.refresh();
+        }
+    }
+}
+
+/// Returns whether the keys belong to the open search.
+pub fn is_typing_search(ui: &Ui, tab: &Tab) -> bool {
+    tab.search.is_some() && ui.has_focus(Id::new(SEARCH_FIELD))
+}
+
+pub fn toggle_search(ui: &mut Ui, tab: &mut Tab, field: &mut TextField) {
+    if tab.search.is_some() {
+        tab.set_search(None);
+    } else {
+        tab.set_search(Some(String::new()));
+        field.set_text("");
+        ui.focus(Id::new(SEARCH_FIELD));
+    }
+}
+
+/// Draws where the tab is, or the open search in its place.
+pub fn path_or_search(ui: &mut Ui, style: &Style, place: Rect, tab: &mut Tab, field: &mut TextField) {
+    if tab.search.is_none() {
+        if let Some(location) = path_bar(ui, style, place, &tab.location) {
+            tab.go_to(location);
+            ui.refresh();
+        }
+        return;
+    }
+    match field.show(ui, style, Id::new(SEARCH_FIELD), place, "Search in this folder") {
+        Some(FieldEvent::Changed) => tab.set_search(Some(field.text().to_owned())),
+        Some(FieldEvent::Submitted) => {
+            ui.focus(Id::new("files"));
+            tab.step(Step::First, false);
+        }
+        Some(FieldEvent::Dismissed) => {
+            tab.set_search(None);
+            ui.refresh();
+        }
+        None => {}
+    }
 }
 
 /// Draws the running work at the bottom of an area and returns the rest.

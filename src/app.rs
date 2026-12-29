@@ -3,8 +3,8 @@
 use std::{fs, io, path::PathBuf};
 
 use rlibadwaita::widgets::{
-    Answer, ButtonKind, FieldEvent, HeaderBar, Menu, MenuItem, Question, ScrollArea, Style, StyleWatch, TabAction,
-    TextField, Thumbnails, symbol_button, tab_bar,
+    Answer, ButtonKind, HeaderBar, Menu, MenuItem, Question, ScrollArea, Style, StyleWatch, TabAction, TextField,
+    Thumbnails, symbol_button, tab_bar,
 };
 use rtk::{
     Color, Point, Rect,
@@ -25,13 +25,9 @@ use crate::{
     view::{self, ViewEvent, ViewKind},
 };
 
-const SIDEBAR_WIDTH: f32 = 210.0;
-/// Narrower windows show only the files.
-const MIN_SIDEBAR_WINDOW: f32 = 620.0;
 const MAX_UNDO_STEPS: usize = 50;
 /// More problems than this do not fit into one message.
 const MAX_SHOWN_PROBLEMS: usize = 4;
-const SEARCH_FIELD: &str = "search";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuKind {
@@ -469,33 +465,13 @@ impl Files {
     }
 
     fn toggle_search(&mut self, ui: &mut Ui) {
-        let is_open = self.tab().search.is_some();
-        if is_open {
-            self.tab().set_search(None);
-        } else {
-            self.tab().set_search(Some(String::new()));
-            self.search.set_text("");
-            ui.focus(Id::new(SEARCH_FIELD));
-        }
+        chrome::toggle_search(ui, &mut self.tabs[self.selected], &mut self.search);
     }
 
     fn header(&mut self, ui: &mut Ui, style: &Style, area: Rect) -> Rect {
         let (mut header, rest) = HeaderBar::new(ui, style, area, true);
-        let tab = &self.tabs[self.selected];
-        let (can_go_back, can_go_forward) = (tab.can_go_back(), tab.can_go_forward());
-        let is_searching = tab.search.is_some();
-        let steps = [
-            ("back", "go-previous-symbolic", can_go_back, Action::Back),
-            ("forward", "go-next-symbolic", can_go_forward, Action::Forward),
-        ];
-        for (name, symbol, is_possible, action) in steps {
-            let place = header.place_start(HeaderBar::HEIGHT - 12.0);
-            if !is_possible {
-                style.symbol(ui, symbol, place, style.palette.control_hover);
-            } else if symbol_button(ui, style, Id::new(name), place, symbol, false).is_clicked {
-                self.act(action, ui);
-            }
-        }
+        let is_searching = self.tabs[self.selected].search.is_some();
+        chrome::step_buttons(ui, style, &mut header, &mut self.tabs[self.selected]);
         if header.end_button(ui, style, "menu", "open-menu-symbolic").is_clicked {
             let below = Point::new(header.free_area().right(), rest.y);
             self.menu.open(MenuKind::Main, below);
@@ -507,36 +483,19 @@ impl Files {
         if header.end_button(ui, style, "view", symbol).is_clicked {
             self.act(action, ui);
         }
-        let place = header.place_end(HeaderBar::HEIGHT - 12.0);
+        let place = header.place_end(HeaderBar::BUTTON_SIZE);
         if symbol_button(ui, style, Id::new("find"), place, "edit-find-symbolic", is_searching).is_clicked {
             self.act(Action::Search, ui);
         }
         let place = header.free_area();
-        if is_searching {
-            let id = Id::new(SEARCH_FIELD);
-            match self.search.show(ui, style, id, place, "Search in this folder") {
-                Some(FieldEvent::Changed) => {
-                    let text = self.search.text().to_owned();
-                    self.tab().set_search(Some(text));
-                }
-                Some(FieldEvent::Submitted) => {
-                    ui.focus(Id::new("files"));
-                    self.tab().step(crate::tab::Step::First, false);
-                }
-                Some(FieldEvent::Dismissed) => self.act(Action::Search, ui),
-                None => {}
-            }
-        } else if let Some(location) = chrome::path_bar(ui, style, place, &self.tabs[self.selected].location) {
-            self.tab().go_to(location);
-            ui.refresh();
-        }
+        chrome::path_or_search(ui, style, place, &mut self.tabs[self.selected], &mut self.search);
         header.move_window(ui);
         rest
     }
 
     fn follow_keys(&mut self, ui: &mut Ui) {
         // The search field needs the keys for itself.
-        if ui.has_focus(Id::new(SEARCH_FIELD)) && self.tab().search.is_some() {
+        if chrome::is_typing_search(ui, self.tab()) {
             return;
         }
         for (modifiers, key, action) in SHORTCUTS {
@@ -566,8 +525,8 @@ impl Files {
             return;
         }
         let mut area = ui.area;
-        if area.width >= MIN_SIDEBAR_WINDOW {
-            let (side, rest) = area.split_left(SIDEBAR_WIDTH);
+        if area.width >= chrome::MIN_SIDEBAR_WINDOW {
+            let (side, rest) = area.split_left(chrome::SIDEBAR_WIDTH);
             area = rest;
             self.sidebar(ui, style, side);
         }
