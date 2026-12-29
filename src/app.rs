@@ -4,7 +4,7 @@ use std::{fs, io, path::PathBuf};
 
 use rlibadwaita::widgets::{
     Answer, ButtonKind, FieldEvent, HeaderBar, Menu, MenuItem, Question, ScrollArea, Style, StyleWatch, TabAction,
-    TextField, symbol_button, tab_bar,
+    TextField, Thumbnails, symbol_button, tab_bar,
 };
 use rtk::{
     Color, Point, Rect,
@@ -17,7 +17,7 @@ use crate::{
     files,
     job::{Conflict, Job, Task, Transfer},
     launch,
-    loader::{FolderWatch, Thumbnails},
+    loader::FolderWatch,
     name_dialog::{NameDialog, NameEvent, Purpose},
     places::{Location, Place, places},
     tab::Tab,

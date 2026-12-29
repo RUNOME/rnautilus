@@ -2,15 +2,14 @@
 
 use std::path::Path;
 
-use rlibadwaita::widgets::Style;
+use rlibadwaita::widgets::{Style, Thumbnails};
 use rtk::{
     Align, Color, Point, Rect, Size, TextStyle,
     window::{Id, Keysym, Modifiers, Ui},
 };
 
 use crate::{
-    entry::{Entry, Order, SortBy},
-    loader::Thumbnails,
+    entry::{Entry, Kind, Order, SortBy},
     places::Location,
     tab::{Step, Tab},
 };
@@ -34,6 +33,8 @@ const LINK_MARK: f32 = 18.0;
 const HIDDEN_OPACITY: f32 = 0.55;
 const BAND_OPACITY: f32 = 0.2;
 const PICTURE_RADIUS: f32 = 1.0;
+/// Larger pictures take too long to read.
+const MAX_PICTURE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewKind {
@@ -178,7 +179,11 @@ struct Painter<'a> {
 impl Painter<'_> {
     fn icon(&mut self, ui: &mut Ui, entry: &Entry, place: Rect) {
         let scale = ui.canvas.scale();
-        let picture = self.thumbnails.get(entry, (place.width * scale) as u32);
+        let has_picture = entry.kind == Kind::Picture && entry.size_bytes <= MAX_PICTURE_BYTES;
+        let longest_px = (place.width * scale) as u32;
+        let picture = has_picture
+            .then(|| self.thumbnails.get(&entry.path, entry.modified_at, longest_px))
+            .flatten();
         let Some(picture) = picture else {
             self.style.picture(ui, entry.kind.icon(), place, None);
             return;
