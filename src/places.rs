@@ -8,8 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Where disks appear that the user plugged in.
-const DRIVE_FOLDERS: [&str; 3] = ["/run/media", "/media", "/mnt"];
+use rnome_settings_daemon::client::drives::{DRIVE_FOLDERS, Drive};
+
 /// File systems without files of the user.
 const SYSTEM_KINDS: [&str; 19] = [
     "autofs",
@@ -73,8 +73,9 @@ impl Location {
 pub struct Place {
     pub name: String,
     pub symbol: &'static str,
-    pub location: Location,
-    pub is_drive: bool,
+    /// What the place shows, or nothing for a disk that is not opened yet.
+    pub location: Option<Location>,
+    pub drive: Option<Drive>,
 }
 
 /// Finds a folder in the text of the settings file for user folders.
@@ -142,12 +143,13 @@ pub fn mounted_folders() -> Vec<PathBuf> {
     }
 }
 
-pub fn places() -> Vec<Place> {
+/// Lists the folders of the user and the disks.
+pub fn places(drives: &[Drive]) -> Vec<Place> {
     let place = |name: String, symbol: &'static str, location: Location| Place {
         name,
         symbol,
-        location,
-        is_drive: false,
+        location: Some(location),
+        drive: None,
     };
     let mut places = Vec::new();
     if let Some(home) = env::home_dir() {
@@ -168,13 +170,24 @@ pub fn places() -> Vec<Place> {
     places.push(place("Trash".to_owned(), "user-trash-symbolic", Location::Trash));
     let root = Location::Folder(PathBuf::from("/"));
     places.push(place("Computer".to_owned(), "drive-harddisk-symbolic", root));
-    let is_drive = |folder: &PathBuf| DRIVE_FOLDERS.iter().any(|parent| folder.starts_with(parent));
-    for folder in mounted_folders().into_iter().filter(is_drive) {
+    places.extend(drives.iter().map(|drive| Place {
+        name: drive.name.clone(),
+        symbol: if drive.is_disc {
+            "media-optical-symbolic"
+        } else {
+            "drive-removable-media-symbolic"
+        },
+        location: drive.folder.clone().map(Location::Folder),
+        drive: Some(drive.clone()),
+    }));
+    // Folders of other computers and programs are no disks, so only the system's list has them.
+    let is_other = |folder: &PathBuf| {
+        DRIVE_FOLDERS.iter().any(|parent| folder.starts_with(parent))
+            && !drives.iter().any(|drive| drive.folder.as_ref() == Some(folder))
+    };
+    for folder in mounted_folders().into_iter().filter(is_other) {
         let location = Location::Folder(folder);
-        places.push(Place {
-            is_drive: true,
-            ..place(location.name(), "drive-removable-media-symbolic", location)
-        });
+        places.push(place(location.name(), "folder-remote-symbolic", location));
     }
     places
 }

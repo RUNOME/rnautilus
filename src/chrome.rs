@@ -1,8 +1,9 @@
 //! The parts around the files: places, path, search and running work.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rlibadwaita::widgets::{FieldEvent, HeaderBar, ScrollArea, Style, TextField, symbol_button};
+use rnome_settings_daemon::client::drives::Drive;
 use rtk::{
     Align, Color, Rect, Size,
     window::{Id, Ui},
@@ -35,7 +36,9 @@ const STATUS_MARGIN: f32 = 10.0;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlaceEvent {
     Go(Location),
-    Eject(PathBuf),
+    /// Opens a disk that nobody used yet.
+    OpenDrive(Drive),
+    Eject(Drive),
 }
 
 /// Draws the list of places.
@@ -53,12 +56,12 @@ pub fn sidebar(
         for (index, place) in places.iter().enumerate() {
             let y = content.y + PADDING + index as f32 * PLACE_HEIGHT;
             let row = Rect::new(content.x + PADDING, y, content.width - PADDING * 2.0, PLACE_HEIGHT);
-            let folder = place.location.folder().filter(|_| place.is_drive);
+            let mounted = place.drive.as_ref().filter(|drive| drive.folder.is_some());
             // The button lies on the row, so it takes the pointer first.
             let eject = Rect::new(row.right() - PLACE_HEIGHT, row.y, PLACE_HEIGHT, PLACE_HEIGHT).inset(PADDING / 2.0);
-            let ejecting = folder.map(|_| ui.sense(Id::new(("eject", index)), eject));
+            let ejecting = mounted.map(|_| ui.sense(Id::new(("eject", index)), eject));
             let response = ui.sense(Id::new(("place", index)), row);
-            let at_rest = if place.location == *current {
+            let at_rest = if place.location.as_ref() == Some(current) {
                 style.palette.control
             } else {
                 Color::TRANSPARENT
@@ -67,18 +70,22 @@ pub fn sidebar(
                 .fill_rounded(row.inset(1.0), RADIUS, style.control_color(response, at_rest));
             let (symbol, name) = row.split_left(SYMBOL_WIDTH);
             style.symbol(ui, place.symbol, symbol, style.palette.text);
-            let taken = if place.is_drive { PLACE_HEIGHT } else { PADDING };
+            let taken = if mounted.is_some() { PLACE_HEIGHT } else { PADDING };
             let name = Rect::new(name.x, name.y, name.width - taken, name.height);
             ui.text.draw(ui.canvas, &place.name, name, style.text());
             if response.is_clicked {
-                event = Some(PlaceEvent::Go(place.location.clone()));
+                event = match (&place.location, &place.drive) {
+                    (Some(location), _) => Some(PlaceEvent::Go(location.clone())),
+                    (None, Some(drive)) => Some(PlaceEvent::OpenDrive(drive.clone())),
+                    (None, None) => None,
+                };
             }
-            if let (Some(ejecting), Some(folder)) = (ejecting, folder) {
+            if let (Some(ejecting), Some(drive)) = (ejecting, mounted) {
                 let color = style.control_color(ejecting, Color::TRANSPARENT);
                 ui.canvas.fill_rounded(eject, RADIUS, color);
                 style.symbol(ui, "media-eject-symbolic", eject, style.palette.text);
                 if ejecting.is_clicked {
-                    event = Some(PlaceEvent::Eject(folder.to_owned()));
+                    event = Some(PlaceEvent::Eject(drive.clone()));
                 }
             }
         }
@@ -262,6 +269,8 @@ pub fn status(ui: &mut Ui, style: &Style, area: Rect, text: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]

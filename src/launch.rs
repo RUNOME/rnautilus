@@ -46,25 +46,3 @@ pub fn open_window(folder: Option<&Path>) -> Result<(), String> {
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
     start(Command::new(program).args(folder)).map_err(|error| format!("The window cannot be opened: {error}"))
 }
-
-/// Writes everything to a disk and lets the user unplug it.
-pub fn eject(folder: &Path) -> Result<(), String> {
-    let explain = |reason: &str| format!("{} cannot be removed yet: {reason}", folder.display());
-    let source = Command::new("findmnt")
-        .args(["--noheadings", "--output", "SOURCE", "--mountpoint"])
-        .arg(folder)
-        .output()
-        .map_err(|error| explain(&error.to_string()))?;
-    let device = String::from_utf8_lossy(&source.stdout).trim().to_owned();
-    if device.is_empty() {
-        return Err(explain("its device is not known"));
-    }
-    let result = Command::new("udisksctl")
-        .args(["unmount", "--no-user-interaction", "--block-device", &device])
-        .output()
-        .map_err(|error| explain(&error.to_string()))?;
-    if result.status.success() {
-        return Ok(());
-    }
-    Err(explain(String::from_utf8_lossy(&result.stderr).trim()))
-}

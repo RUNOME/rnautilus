@@ -12,6 +12,7 @@ jiff = "1.1.1"
 mime_guess = { version = "2", default-features = false }
 percent-encoding = "2"
 rlibadwaita = { path = "../rlibadwaita", features = ["widgets"] }
+rnome-settings-daemon = { path = "../rnome-settings-daemon", features = ["client"] }
 rtk = { path = "../rtk", features = ["window"] }
 rustix = { version = "1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }

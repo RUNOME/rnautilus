@@ -4,6 +4,7 @@ mod app;
 mod chooser;
 mod chrome;
 mod dialog;
+mod drives;
 mod entry;
 mod files;
 mod filter;

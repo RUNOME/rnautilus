@@ -23,6 +23,7 @@ use rtk::{
 use super::{ChooserAnswer, ChooserRequest, Purpose};
 use crate::{
     chrome::{self, PlaceEvent},
+    drives::DriveList,
     entry::Order,
     files,
     filter::Shown,
@@ -58,6 +59,7 @@ pub struct ChooserWindow {
     style: StyleWatch,
     tab: Tab,
     places: Vec<Place>,
+    drives: DriveList,
     places_scroll: ScrollArea,
     watch: FolderWatch,
     thumbnails: Thumbnails,
@@ -80,12 +82,12 @@ pub struct ChooserWindow {
 }
 
 /// Lists the folders to start from, without what cannot be used for a file.
-fn usable_places() -> Vec<Place> {
-    let mut places = places();
-    places.retain(|place| place.location != Location::Trash);
-    for place in &mut places {
+fn usable_places(drives: &DriveList) -> Vec<Place> {
+    let mut places = places(drives.all());
+    places.retain(|place| place.location != Some(Location::Trash));
+    for place in places.iter_mut().filter(|place| place.location.is_some()) {
         // Removing a disk belongs in the file manager.
-        place.is_drive = false;
+        place.drive = None;
     }
     places
 }
@@ -119,6 +121,7 @@ impl ChooserWindow {
         // The ending stays when the user types another name.
         let stem = Path::new(&request.name).file_stem().map_or(0, |stem| stem.len());
         name.select(0, stem);
+        let drives = DriveList::start(waker.clone());
         let is_withdrawn = Arc::new(AtomicBool::new(false));
         let (withdrawn, end_waker) = (is_withdrawn.clone(), waker.clone());
         thread::Builder::new().name("request".to_owned()).spawn(move || {
@@ -130,7 +133,8 @@ impl ChooserWindow {
             request,
             style: StyleWatch::start(waker.clone()),
             tab,
-            places: usable_places(),
+            places: usable_places(&drives),
+            drives,
             places_scroll: ScrollArea::default(),
             watch: FolderWatch::start(waker.clone())?,
             thumbnails: Thumbnails::start(waker)?,
@@ -515,9 +519,23 @@ impl ChooserWindow {
         let current = &self.tab.location;
         let event = chrome::sidebar(ui, style, list, &mut self.places_scroll, &self.places, current);
         header.finish(ui, style, &self.request.title, None);
-        if let Some(PlaceEvent::Go(location)) = event {
-            self.tab.go_to(location);
-            ui.refresh();
+        match event {
+            Some(PlaceEvent::Go(location)) => self.tab.go_to(location),
+            Some(PlaceEvent::OpenDrive(drive)) => self.drives.open(drive),
+            Some(PlaceEvent::Eject(_)) | None => return,
+        }
+        ui.refresh();
+    }
+
+    fn follow_drives(&mut self) {
+        if self.drives.has_changed() {
+            self.places = usable_places(&self.drives);
+        }
+        if let Some(folder) = self.drives.take_opened() {
+            self.tab.go_to(Location::Folder(folder));
+        }
+        if let Some(problem) = self.drives.take_problem() {
+            self.problem = problem;
         }
     }
 
@@ -576,9 +594,10 @@ impl App for ChooserWindow {
         let style = self.style.style();
         self.thumbnails.update();
         if self.watch.take_change() {
-            self.places = usable_places();
+            self.places = usable_places(&self.drives);
             self.tab.reload();
         }
+        self.follow_drives();
         self.tab.update(self.order, self.shows_hidden);
         let is_covered = self.menu.is_open() || self.new_folder.is_some() || self.replacing.is_some();
         ui.covered(is_covered, |ui| self.content(ui, &style));

@@ -6,6 +6,7 @@ use rlibadwaita::widgets::{
     Answer, ButtonKind, HeaderBar, Menu, MenuItem, Question, ScrollArea, Style, StyleWatch, TabAction, TextField,
     Thumbnails, symbol_button, tab_bar,
 };
+use rnome_settings_daemon::client::drives::{Drive, is_on};
 use rtk::{
     Color, Point, Rect,
     apps::App,
@@ -15,6 +16,7 @@ use rtk::{
 
 use crate::{
     chrome::{self, PlaceEvent},
+    drives::DriveList,
     entry::{Entry, Order, SortBy, permissions_text, size_text},
     files,
     job::{Conflict, Job, Task, Transfer},
@@ -143,6 +145,7 @@ pub struct Files {
     tabs: Vec<Tab>,
     selected: usize,
     places: Vec<Place>,
+    drives: DriveList,
     places_scroll: ScrollArea,
     watch: FolderWatch,
     thumbnails: Thumbnails,
@@ -179,7 +182,8 @@ impl Files {
             style: StyleWatch::start(waker.clone()),
             tabs,
             selected: 0,
-            places: places(),
+            places: places(&[]),
+            drives: DriveList::start(waker.clone()),
             places_scroll: ScrollArea::default(),
             watch: FolderWatch::start(waker.clone())?,
             thumbnails: Thumbnails::start(waker.clone())?,
@@ -435,7 +439,7 @@ impl Files {
                 }
             }
             Action::Reload => {
-                self.places = places();
+                self.places = places(self.drives.all());
                 self.tab().reload();
             }
             Action::NewFolder => {
@@ -578,7 +582,9 @@ impl Files {
         let tab = &mut self.tabs[self.selected];
         let event = view::show(ui, style, rest, tab, self.view, self.order, &mut self.thumbnails);
         let selection = tab.selection();
-        if !selection.is_empty() {
+        if self.drives.is_busy() {
+            chrome::status(ui, style, rest, "Waiting for the disk…");
+        } else if !selection.is_empty() {
             let bytes = selection.iter().map(|entry| entry.size_bytes).sum();
             let text = match selection[..] {
                 [entry] if entry.is_folder() => format!("“{}” selected", entry.name),
@@ -607,17 +613,37 @@ impl Files {
         header.finish(ui, style, "Files", None);
         match event {
             Some(PlaceEvent::Go(location)) => self.tab().go_to(location),
-            Some(PlaceEvent::Eject(folder)) => {
-                // A disk cannot leave while one of the tabs looks at it.
-                self.watch.watch(None);
-                let result = launch::eject(&folder);
-                self.report(result);
-                self.places = places();
-                self.tab().reload();
+            Some(PlaceEvent::OpenDrive(drive)) => self.drives.open(drive),
+            Some(PlaceEvent::Eject(drive)) => {
+                self.leave_drive(&drive);
+                self.drives.eject(drive);
             }
             None => return,
         }
         ui.refresh();
+    }
+
+    /// Shows other folders in the tabs on a disk, which cannot leave while somebody looks at it.
+    fn leave_drive(&mut self, drive: &Drive) {
+        self.watch.watch(None);
+        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        for tab in &mut self.tabs {
+            if tab.location.folder().is_some_and(|folder| is_on(folder, drive)) {
+                tab.go_to(Location::Folder(home.clone()));
+            }
+        }
+    }
+
+    fn follow_drives(&mut self) {
+        if self.drives.has_changed() {
+            self.places = places(self.drives.all());
+        }
+        if let Some(folder) = self.drives.take_opened() {
+            self.tab().go_to(Location::Folder(folder));
+        }
+        if let Some(problem) = self.drives.take_problem() {
+            self.report(Err(problem));
+        }
     }
 
     fn menu_items(&self, kind: MenuKind) -> Vec<MenuItem<Action>> {
@@ -843,8 +869,9 @@ impl Window for Files {
         let style = self.style.style();
         self.follow_jobs();
         self.thumbnails.update();
+        self.follow_drives();
         if self.watch.take_change() {
-            self.places = places();
+            self.places = places(self.drives.all());
             self.tab().reload();
         }
         for tab in &mut self.tabs {
