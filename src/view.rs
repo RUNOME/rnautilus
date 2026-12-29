@@ -1,0 +1,427 @@
+//! Draws the files of a tab as icons or as a list.
+
+use std::path::Path;
+
+use rlibadwaita::widgets::Style;
+use rtk::{
+    Align, Color, Point, Rect, Size, TextStyle,
+    window::{Id, Keysym, Modifiers, Ui},
+};
+
+use crate::{
+    entry::{Entry, Order, SortBy},
+    loader::Thumbnails,
+    places::Location,
+    tab::{Step, Tab},
+};
+
+const PADDING: f32 = 12.0;
+const RADIUS: f32 = 10.0;
+const TILE_WIDTH: f32 = 118.0;
+const TILE_HEIGHT: f32 = 124.0;
+const TILE_ICON: f32 = 64.0;
+const TILE_NAME_LINES: usize = 2;
+const TILE_GAP: f32 = 6.0;
+const ROW_HEIGHT: f32 = 40.0;
+const ROW_ICON: f32 = 24.0;
+const COLUMN_HEADER_HEIGHT: f32 = 30.0;
+const SIZE_COLUMN: f32 = 96.0;
+const TIME_COLUMN: f32 = 140.0;
+/// Narrower lists show only names.
+const MIN_COLUMNS_WIDTH: f32 = 440.0;
+const LINK_ICON: f32 = 12.0;
+const LINK_MARK: f32 = 18.0;
+const HIDDEN_OPACITY: f32 = 0.55;
+const BAND_OPACITY: f32 = 0.2;
+const PICTURE_RADIUS: f32 = 1.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewKind {
+    #[default]
+    Icons,
+    List,
+}
+
+/// What the user did in the view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ViewEvent {
+    Open,
+    FileMenu(Point),
+    FolderMenu(Point),
+    Sort(SortBy),
+}
+
+/// Where each file is, measured from the top of the content.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grid {
+    columns: usize,
+    cell: Size,
+    count: usize,
+}
+
+impl Grid {
+    fn new(kind: ViewKind, width: f32, count: usize) -> Self {
+        let columns = match kind {
+            ViewKind::Icons => ((width / TILE_WIDTH) as usize).max(1),
+            ViewKind::List => 1,
+        };
+        let height = match kind {
+            ViewKind::Icons => TILE_HEIGHT,
+            ViewKind::List => ROW_HEIGHT,
+        };
+        Self {
+            columns,
+            cell: Size::new(width / columns as f32, height),
+            count,
+        }
+    }
+
+    fn height(&self) -> f32 {
+        self.count.div_ceil(self.columns) as f32 * self.cell.height
+    }
+
+    fn cell(&self, index: usize) -> Rect {
+        let (row, column) = (index / self.columns, index % self.columns);
+        let at = Point::new(column as f32 * self.cell.width, row as f32 * self.cell.height);
+        Rect::new(at.x, at.y, self.cell.width, self.cell.height)
+    }
+
+    /// Returns the files that touch an area, looking only at its rows.
+    fn touching(self, area: Rect) -> impl Iterator<Item = usize> {
+        let row_at = |y: f32| (y / self.cell.height).max(0.0) as usize;
+        let start = row_at(area.y) * self.columns;
+        let end = ((row_at(area.bottom()) + 1) * self.columns).min(self.count);
+        (start..end).filter(move |index| {
+            let shared = self.cell(*index).intersection(&area);
+            shared.width > 0.0 && shared.height > 0.0
+        })
+    }
+}
+
+fn message(ui: &mut Ui, style: &Style, area: Rect, title: &str, text: &str) {
+    const TITLE_HEIGHT: f32 = 32.0;
+    const HEIGHT: f32 = 90.0;
+    let place = Rect::centered_at(area.center(), Size::new(area.width - PADDING * 2.0, HEIGHT));
+    let (top, rest) = place.split_top(TITLE_HEIGHT);
+    ui.text.draw(ui.canvas, title, top, style.title().align(Align::Center));
+    ui.text
+        .draw_paragraph(ui.canvas, text, rest, style.text().align(Align::Center), 3);
+}
+
+fn show_columns(ui: &mut Ui, style: &Style, area: Rect, order: Order) -> Option<ViewEvent> {
+    let mut event = None;
+    let row = Columns::new(area, area.width >= MIN_COLUMNS_WIDTH);
+    let columns = [
+        (SortBy::Name, "Name", Some(row.name)),
+        (SortBy::Size, "Size", row.size),
+        (SortBy::Modified, "Modified", row.time),
+    ];
+    for (by, label, place) in columns {
+        let Some(place) = place else {
+            continue;
+        };
+        let response = ui.sense(Id::new(("column", label)), place);
+        let mut text = style.small();
+        if response.is_hovered || order.by == by {
+            text.color = style.palette.text;
+        }
+        let arrow = match (order.by == by, order.is_reversed) {
+            (true, true) => " ↑",
+            (true, false) => " ↓",
+            (false, _) => "",
+        };
+        ui.text.draw(ui.canvas, &format!("{label}{arrow}"), place, text);
+        if response.is_clicked {
+            event = Some(ViewEvent::Sort(by));
+        }
+    }
+    event
+}
+
+/// The parts of a row in the list.
+struct Columns {
+    icon: Rect,
+    name: Rect,
+    size: Option<Rect>,
+    time: Option<Rect>,
+}
+
+impl Columns {
+    fn new(row: Rect, has_details: bool) -> Self {
+        let icon = Rect::new(
+            row.x + PADDING,
+            row.y + (row.height - ROW_ICON) / 2.0,
+            ROW_ICON,
+            ROW_ICON,
+        );
+        let start = icon.right() + PADDING;
+        let details = if has_details { SIZE_COLUMN + TIME_COLUMN } else { 0.0 };
+        let end = row.right() - PADDING - details;
+        let place = |x: f32, width: f32| Rect::new(x, row.y, width, row.height);
+        Self {
+            icon,
+            name: place(start, end - start - PADDING),
+            size: has_details.then(|| place(end, SIZE_COLUMN - PADDING)),
+            time: has_details.then(|| place(end + SIZE_COLUMN, TIME_COLUMN)),
+        }
+    }
+}
+
+struct Painter<'a> {
+    style: &'a Style,
+    kind: ViewKind,
+    thumbnails: &'a mut Thumbnails,
+    /// Whether files show the folder they are in, as search results do.
+    base: Option<&'a Path>,
+}
+
+impl Painter<'_> {
+    fn icon(&mut self, ui: &mut Ui, entry: &Entry, place: Rect) {
+        let scale = ui.canvas.scale();
+        let picture = self.thumbnails.get(entry, (place.width * scale) as u32);
+        let Some(picture) = picture else {
+            self.style.picture(ui, entry.kind.icon(), place, None);
+            return;
+        };
+        let size = Size::new(picture.width() as f32 / scale, picture.height() as f32 / scale);
+        let whole = |length: f32| (length * scale).round() / scale;
+        let rect = Rect::centered_at(place.center(), size);
+        let rect = Rect::new(whole(rect.x), whole(rect.y), size.width, size.height);
+        ui.canvas.draw_picture(&picture, rect);
+        ui.canvas
+            .stroke_rounded(rect, PICTURE_RADIUS, 1.0, self.style.palette.popover_border);
+    }
+
+    fn text_style(&self, entry: &Entry) -> TextStyle {
+        let mut text = self.style.text();
+        if entry.is_hidden {
+            text.color = text.color.with_opacity(HIDDEN_OPACITY);
+        }
+        text
+    }
+
+    fn entry(&mut self, ui: &mut Ui, entry: &Entry, cell: Rect) {
+        let icon = match self.kind {
+            ViewKind::Icons => self.tile(ui, entry, cell),
+            ViewKind::List => self.row(ui, entry, cell),
+        };
+        if entry.is_link {
+            let corner = Point::new(icon.right(), icon.bottom() - LINK_MARK / 2.0);
+            let mark = Rect::centered_at(corner, Size::new(LINK_MARK, LINK_MARK));
+            let palette = &self.style.palette;
+            ui.canvas.fill_rounded(mark, LINK_MARK / 2.0, palette.popover);
+            ui.canvas
+                .stroke_rounded(mark, LINK_MARK / 2.0, 1.0, palette.popover_border);
+            let place = Rect::centered_at(corner, Size::new(LINK_ICON, LINK_ICON));
+            self.style
+                .picture(ui, "insert-link-symbolic", place, Some(palette.text));
+        }
+    }
+
+    fn tile(&mut self, ui: &mut Ui, entry: &Entry, cell: Rect) -> Rect {
+        let inside = cell.inset(TILE_GAP);
+        let center = Point::new(inside.center().x, inside.y + TILE_GAP + TILE_ICON / 2.0);
+        let icon = Rect::centered_at(center, Size::new(TILE_ICON, TILE_ICON));
+        self.icon(ui, entry, icon);
+        let top = icon.bottom() + TILE_GAP;
+        let name = Rect::new(
+            inside.x + TILE_GAP,
+            top,
+            inside.width - TILE_GAP * 2.0,
+            inside.bottom() - top,
+        );
+        let mut text = self.text_style(entry).align(Align::Center);
+        text.size = self.style.small().size;
+        ui.text
+            .draw_paragraph(ui.canvas, &entry.name, name, text, TILE_NAME_LINES);
+        icon
+    }
+
+    fn row(&mut self, ui: &mut Ui, entry: &Entry, cell: Rect) -> Rect {
+        let columns = Columns::new(cell, cell.width >= MIN_COLUMNS_WIDTH);
+        self.icon(ui, entry, columns.icon);
+        let mut name = entry.name.clone();
+        let parent = entry.path.parent();
+        if let Some(folder) = self.base.and_then(|base| parent?.strip_prefix(base).ok())
+            && !folder.as_os_str().is_empty()
+        {
+            name = format!("{name}  ({})", folder.display());
+        }
+        ui.text.draw(ui.canvas, &name, columns.name, self.text_style(entry));
+        let details = [(columns.size, entry.size_text()), (columns.time, entry.modified_text())];
+        for (place, text) in details {
+            if let Some(place) = place {
+                ui.text.draw(ui.canvas, &text, place, self.style.small());
+            }
+        }
+        columns.icon
+    }
+}
+
+fn follow_keys(ui: &mut Ui, tab: &mut Tab, grid: Grid, area_height: f32) {
+    let across = grid.columns as isize;
+    let page = (area_height / grid.cell.height).max(1.0) as isize * across;
+    let steps = [
+        (Keysym::Left, Step::By(-1)),
+        (Keysym::Right, Step::By(1)),
+        (Keysym::Up, Step::By(-across)),
+        (Keysym::Down, Step::By(across)),
+        (Keysym::Page_Up, Step::By(-page)),
+        (Keysym::Page_Down, Step::By(page)),
+        (Keysym::Home, Step::First),
+        (Keysym::End, Step::Last),
+    ];
+    for (key, step) in steps {
+        for (modifiers, is_range) in [(Modifiers::NONE, false), (Modifiers::SHIFT, true)] {
+            while ui.shortcut(modifiers, key) {
+                tab.step(step, is_range);
+            }
+        }
+    }
+}
+
+/// Lets the pointer draw a frame around files.
+fn follow_band(ui: &mut Ui, style: &Style, tab: &mut Tab, grid: Grid, content: Rect, area: Rect) -> Option<ViewEvent> {
+    let response = ui.sense(Id::new("files"), area);
+    let inside = |at: Point| Point::new(at.x - content.x, at.y - content.y);
+    if let Some((at, _)) = response.pressed {
+        tab.start_band(inside(at), ui.input.modifiers.is_ctrl);
+        ui.refresh();
+    }
+    if !response.is_held {
+        tab.band = None;
+    }
+    if let (Some((start, _)), Some(pointer)) = (&tab.band, ui.input.pointer) {
+        let (start, end) = (*start, inside(pointer));
+        let corner = Point::new(start.x.min(end.x), start.y.min(end.y));
+        let band = Rect::new(corner.x, corner.y, (start.x - end.x).abs(), (start.y - end.y).abs());
+        if tab.select_band(grid.touching(band)) {
+            ui.refresh();
+        }
+        let shown = band.translated(content.x, content.y);
+        let color = style.palette.accent;
+        ui.canvas.fill(shown, color.with_opacity(BAND_OPACITY));
+        ui.canvas.stroke_rounded(shown, 1.0, 1.0, color);
+    }
+    let at = response.menu_at?;
+    tab.clear_selection();
+    Some(ViewEvent::FolderMenu(at))
+}
+
+/// Draws the files and returns what the user wants with them.
+pub fn show(
+    ui: &mut Ui,
+    style: &Style,
+    area: Rect,
+    tab: &mut Tab,
+    kind: ViewKind,
+    order: Order,
+    thumbnails: &mut Thumbnails,
+) -> Option<ViewEvent> {
+    if let Some(problem) = &tab.problem {
+        message(ui, style, area, "This folder cannot be shown", problem);
+        return None;
+    }
+    // Search results come from many folders, which only the list can show.
+    let has_search = tab.search.as_ref().is_some_and(|text| !text.is_empty());
+    let kind = if has_search { ViewKind::List } else { kind };
+    let mut event = None;
+    let mut area = area;
+    if kind == ViewKind::List {
+        let (header, rest) = area.split_top(COLUMN_HEADER_HEIGHT);
+        event = show_columns(
+            ui,
+            style,
+            Rect::new(
+                header.x + PADDING,
+                header.y,
+                header.width - PADDING * 2.0,
+                header.height,
+            ),
+            order,
+        );
+        area = rest;
+    }
+    if tab.entries.is_empty() && !tab.is_loading {
+        let title = match (&tab.location, has_search) {
+            (_, true) => "Nothing found",
+            (Location::Trash, false) => "The trash is empty",
+            (Location::Folder(_), false) => "This folder is empty",
+        };
+        message(ui, style, area, title, "");
+    }
+    let width = area.width - PADDING * 2.0;
+    let grid = Grid::new(kind, width, tab.entries.len());
+    follow_keys(ui, tab, grid, area.height);
+    let cursor = tab.cursor.as_ref();
+    let cursor = tab.entries.iter().position(|entry| Some(&entry.path) == cursor);
+    if let Some(index) = cursor.filter(|_| std::mem::take(&mut tab.reveals_cursor)) {
+        let cell = grid.cell(index);
+        tab.scroll.reveal(cell.y, cell.height + PADDING * 2.0, area.height);
+    }
+    let base = tab.location.folder().map(Path::to_owned).filter(|_| has_search);
+    let mut painter = Painter {
+        style,
+        kind,
+        thumbnails,
+        base: base.as_deref(),
+    };
+    let height = grid.height() + PADDING * 2.0;
+    let mut scroll = std::mem::take(&mut tab.scroll);
+    let used = scroll.show(ui, style, area, height, |ui, content| {
+        let content = Rect::new(content.x + PADDING, content.y + PADDING, width, grid.height());
+        let visible = area.translated(-content.x, -content.y);
+        let mut event = None;
+        for index in grid.touching(visible) {
+            let cell = grid.cell(index).translated(content.x, content.y);
+            let response = ui.sense(Id::new(("file", index)), cell.inset(2.0));
+            let modifiers = ui.input.modifiers;
+            let is_selected = tab.is_selected(&tab.entries[index]);
+            if response.pressed.is_some() && !response.is_double_clicked {
+                tab.select(index, modifiers.is_ctrl, modifiers.is_shift);
+                ui.refresh();
+            }
+            if response.is_double_clicked {
+                event = Some(ViewEvent::Open);
+            }
+            if let Some(at) = response.menu_at {
+                if !is_selected {
+                    tab.select(index, false, false);
+                }
+                event = Some(ViewEvent::FileMenu(at));
+            }
+            let at_rest = if is_selected {
+                style.palette.control
+            } else {
+                Color::TRANSPARENT
+            };
+            let color = style.control_color(response, at_rest);
+            ui.canvas.fill_rounded(cell.inset(2.0), RADIUS, color);
+            if is_selected {
+                ui.canvas
+                    .stroke_rounded(cell.inset(2.0), RADIUS, 1.0, style.palette.accent);
+            }
+            painter.entry(ui, &tab.entries[index], cell);
+        }
+        event.or(follow_band(ui, style, tab, grid, content, area))
+    });
+    tab.scroll = scroll;
+    used.or(event)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_finds_the_files_it_touches() {
+        let grid = Grid::new(ViewKind::Icons, TILE_WIDTH * 3.0, 8);
+        assert_eq!((grid.columns, grid.height()), (3, TILE_HEIGHT * 3.0));
+        let frame = Rect::new(TILE_WIDTH + 1.0, 1.0, TILE_WIDTH, TILE_HEIGHT);
+        let touched: Vec<usize> = grid.touching(frame).collect();
+        assert_eq!(touched, [1, 2, 4, 5]);
+        let below = Rect::new(0.0, TILE_HEIGHT * 2.5, TILE_WIDTH * 9.0, TILE_HEIGHT * 9.0);
+        assert_eq!(grid.touching(below).collect::<Vec<_>>(), [6, 7]);
+        assert_eq!(Grid::new(ViewKind::List, 1.0, 0).touching(frame).count(), 0);
+    }
+}
