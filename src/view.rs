@@ -395,12 +395,11 @@ pub fn show(
                 }
                 event = Some(ViewEvent::FileMenu(at));
             }
-            let at_rest = if is_selected {
-                style.palette.control
+            let color = if is_selected {
+                style.palette.selected
             } else {
-                Color::TRANSPARENT
+                style.control_color(response, Color::TRANSPARENT)
             };
-            let color = style.control_color(response, at_rest);
             ui.canvas.fill_rounded(cell.inset(2.0), RADIUS, color);
             if is_selected {
                 ui.canvas

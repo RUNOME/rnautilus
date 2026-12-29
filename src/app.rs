@@ -777,7 +777,7 @@ impl Files {
         };
         self.report(launch::open_with(&app, &files));
         if is_always {
-            let result = file_apps::choose(&kind, &app.id);
+            let result = file_apps::choose(&[&kind], &app.id);
             self.report(result.map_err(|error| format!("The choice cannot be saved: {error}")));
         }
     }
