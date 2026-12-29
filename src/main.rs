@@ -3,6 +3,7 @@
 mod app;
 mod chooser;
 mod chrome;
+mod dialog;
 mod entry;
 mod files;
 mod filter;
@@ -10,6 +11,7 @@ mod job;
 mod launch;
 mod loader;
 mod name_dialog;
+mod open_with;
 mod places;
 mod portal;
 mod tab;
@@ -25,7 +27,8 @@ use std::{
 
 use rtk::{
     Size,
-    window::{WindowOptions, path_from_uri, run},
+    uri::path_from_uri,
+    window::{WindowOptions, run},
 };
 use tracing::error;
 use tracing_subscriber::EnvFilter;

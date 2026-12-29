@@ -8,7 +8,9 @@ use rlibadwaita::widgets::{
 };
 use rtk::{
     Color, Point, Rect,
-    window::{App, CopiedFiles, Event, Id, Keysym, Modifiers, Request, Ui, Waker},
+    apps::App,
+    file_apps::{self, FileApps},
+    window::{App as Window, CopiedFiles, Event, Id, Keysym, Modifiers, Request, Ui, Waker},
 };
 
 use crate::{
@@ -19,6 +21,7 @@ use crate::{
     launch,
     loader::FolderWatch,
     name_dialog::{NameDialog, NameEvent, Purpose},
+    open_with::{OpenWith, OpenWithEvent},
     places::{Location, Place, places},
     tab::Tab,
     trash,
@@ -39,6 +42,7 @@ enum MenuKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Open,
+    OpenWith,
     OpenInTab,
     OpenTerminal,
     NewWindow,
@@ -148,6 +152,7 @@ pub struct Files {
     menu: Menu<MenuKind>,
     search: TextField,
     naming: Option<NameDialog>,
+    opening: Option<OpenWith>,
     asking: Option<Asking>,
     jobs: Vec<Job>,
     directions: Vec<Direction>,
@@ -185,6 +190,7 @@ impl Files {
             menu: Menu::default(),
             search: TextField::default(),
             naming: None,
+            opening: None,
             asking: None,
             jobs: Vec::new(),
             directions: Vec::new(),
@@ -281,17 +287,40 @@ impl Files {
             .map(|entry| (entry.path.clone(), entry.is_folder()))
             .collect();
         let is_single = selection.len() == 1;
-        for (path, is_folder) in selection {
-            if !is_folder {
-                let result = launch::open(&path);
-                self.report(result);
-            } else if is_single && !is_new_tab {
+        if selection.iter().any(|(_, is_folder)| !is_folder) {
+            let files = selection.iter().filter(|(_, is_folder)| !is_folder);
+            self.open_files(files.map(|(path, _)| path.clone()).collect());
+        }
+        for (path, _) in selection.into_iter().filter(|(_, is_folder)| *is_folder) {
+            if is_single && !is_new_tab {
                 self.tab().go_to(Location::Folder(path));
             } else {
                 self.tabs.push(Tab::new(Location::Folder(path), self.waker.clone()));
                 self.selected = self.tabs.len() - 1;
             }
         }
+    }
+
+    /// Opens files with the usual programs, or asks for one if there is none.
+    fn open_files(&mut self, files: Vec<PathBuf>) {
+        let file_apps = FileApps::load();
+        let mut groups: Vec<(App, Vec<PathBuf>)> = Vec::new();
+        let mut unknown = Vec::new();
+        for file in files {
+            let kind = file_apps.kind_of(&file);
+            let Some(app) = file_apps.for_kind(&kind).into_iter().next() else {
+                unknown.push(file);
+                continue;
+            };
+            match groups.iter_mut().find(|(known, _)| known.id == app.id) {
+                Some((_, files)) => files.push(file),
+                None => groups.push((app.clone(), vec![file])),
+            }
+        }
+        for (app, files) in groups {
+            self.report(launch::open_with(&app, &files));
+        }
+        self.opening = OpenWith::new(unknown, &file_apps);
     }
 
     fn delete_selected(&mut self, is_final: bool) {
@@ -376,6 +405,10 @@ impl Files {
         let count = self.tabs.len();
         match action {
             Action::Open => self.open_selected(false),
+            Action::OpenWith => {
+                let files = self.tab().selected_paths();
+                self.opening = OpenWith::new(files, &FileApps::load());
+            }
             Action::OpenInTab => self.open_selected(true),
             Action::OpenTerminal => {
                 let folder = self.tab().location.folder().map(launch::open_terminal);
@@ -639,9 +672,11 @@ impl Files {
                 let selection = tab.selection();
                 let has_folder = selection.iter().any(|entry| entry.is_folder());
                 let mut items = vec![MenuItem::new("Open", "Enter", Action::Open)];
-                if has_folder {
-                    items.push(MenuItem::new("Open in New Tab", "Ctrl+Enter", Action::OpenInTab));
-                }
+                items.push(if has_folder {
+                    MenuItem::new("Open in New Tab", "Ctrl+Enter", Action::OpenInTab)
+                } else {
+                    MenuItem::new("Open With…", "", Action::OpenWith)
+                });
                 items.extend([
                     MenuItem::Line,
                     MenuItem::new("Cut", "Ctrl+X", Action::Cut),
@@ -697,6 +732,27 @@ impl Files {
                 self.tab().reload();
             }
             Err(error) => self.report(Err(format!("This name cannot be used: {}.", files::reason(&error)))),
+        }
+    }
+
+    fn show_opening(&mut self, ui: &mut Ui, style: &Style) {
+        let Some(opening) = &mut self.opening else {
+            return;
+        };
+        let Some(event) = opening.show(ui, style) else {
+            return;
+        };
+        let (files, kind) = (std::mem::take(&mut opening.files), std::mem::take(&mut opening.kind));
+        self.opening = None;
+        ui.focus(Id::new("files"));
+        ui.refresh();
+        let OpenWithEvent::Chosen { app, is_always } = event else {
+            return;
+        };
+        self.report(launch::open_with(&app, &files));
+        if is_always {
+            let result = file_apps::choose(&kind, &app.id);
+            self.report(result.map_err(|error| format!("The choice cannot be saved: {error}")));
         }
     }
 
@@ -774,7 +830,7 @@ impl Files {
     }
 }
 
-impl App for Files {
+impl Window for Files {
     fn title(&self) -> String {
         self.tabs[self.selected].location.name()
     }
@@ -794,11 +850,15 @@ impl App for Files {
         for tab in &mut self.tabs {
             tab.update(self.order, self.shows_hidden);
         }
-        let is_covered = self.menu.is_open() || self.naming.is_some() || self.asking.is_some();
+        let is_covered =
+            self.menu.is_open() || self.naming.is_some() || self.opening.is_some() || self.asking.is_some();
         ui.covered(is_covered, |ui| self.content(ui, &style));
         self.show_menu(ui, &style);
         let is_asking = self.asking.is_some();
-        ui.covered(is_asking, |ui| self.show_naming(ui, &style));
+        ui.covered(is_asking, |ui| {
+            self.show_naming(ui, &style);
+            self.show_opening(ui, &style);
+        });
         self.ask(ui, &style);
         let folder = match &self.tab().location {
             Location::Folder(folder) => Some(folder.clone()),

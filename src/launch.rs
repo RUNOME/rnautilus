@@ -2,10 +2,12 @@
 
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
 };
+
+use rtk::apps::App;
 
 /// Starts a program that lives on after the window closes.
 fn start(command: &mut Command) -> io::Result<()> {
@@ -24,9 +26,15 @@ fn start(command: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
-/// Opens a file with the program the user chose for its kind.
-pub fn open(path: &Path) -> Result<(), String> {
-    start(Command::new("xdg-open").arg(path)).map_err(|error| format!("The file cannot be opened: {error}"))
+/// Opens files with a program.
+pub fn open_with(app: &App, files: &[PathBuf]) -> Result<(), String> {
+    for command in app.commands_for(files) {
+        if let Some((program, arguments)) = command.split_first() {
+            start(Command::new(program).args(arguments))
+                .map_err(|error| format!("{} cannot be started: {error}", app.name))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn open_terminal(folder: &Path) -> Result<(), String> {

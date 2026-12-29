@@ -4,18 +4,14 @@ use std::path::{Path, PathBuf};
 
 use rlibadwaita::widgets::{ButtonKind, FieldEvent, Style, TextField, button};
 use rtk::{
-    Color, Rect, Size,
+    Size,
     window::{Id, Keysym, Modifiers, Ui},
 };
 
+use crate::dialog::{self, CONTROL_HEIGHT, GAP, PADDING, TITLE_HEIGHT};
+
 const WIDTH: f32 = 380.0;
-const PADDING: f32 = 24.0;
-const GAP: f32 = 12.0;
-const TITLE_HEIGHT: f32 = 32.0;
 const NOTE_HEIGHT: f32 = 24.0;
-const CONTROL_HEIGHT: f32 = 36.0;
-const RADIUS: f32 = 15.0;
-const SHADE_OPACITY: f32 = 0.45;
 /// The longest name disks can keep.
 const MAX_NAME_BYTES: usize = 255;
 
@@ -89,18 +85,8 @@ impl NameDialog {
             Purpose::NewFolder => ("New Folder", "Create"),
             Purpose::Rename(_) => ("Rename", "Rename"),
         };
-        let area = ui.area;
-        ui.canvas.fill(area, Color::BLACK.with_opacity(SHADE_OPACITY));
         let height = PADDING * 2.0 + TITLE_HEIGHT + GAP + CONTROL_HEIGHT * 2.0 + NOTE_HEIGHT;
-        let size = Size::new(WIDTH.min(area.width - GAP * 2.0), height);
-        let rect = Rect::centered_at(area.center(), size);
-        ui.canvas.fill_rounded(rect, RADIUS, style.palette.popover);
-        ui.canvas
-            .stroke_rounded(rect, RADIUS, 1.0, style.palette.popover_border);
-        let (top, rest) = rect.inset(PADDING).split_top(TITLE_HEIGHT + GAP);
-        let (top, _) = top.split_top(TITLE_HEIGHT);
-        ui.text
-            .draw(ui.canvas, title, top, style.title().align(rtk::Align::Center));
+        let rest = dialog::frame(ui, style, title, Size::new(WIDTH, height));
         let (field, rest) = rest.split_top(CONTROL_HEIGHT);
         let (note, buttons) = rest.split_top(NOTE_HEIGHT);
         let event = self.field.show(ui, style, id, field, "Name");
@@ -112,8 +98,7 @@ impl NameDialog {
         if let Some(problem) = problem {
             ui.text.draw(ui.canvas, problem, note, style.small());
         }
-        let (left, right) = buttons.split_left((buttons.width - GAP) / 2.0);
-        let (_, right) = right.split_left(GAP);
+        let (left, right) = dialog::two_buttons(buttons);
         let cancel = button(ui, style, Id::new("name-cancel"), left, "Cancel", ButtonKind::Normal);
         let accept = button(ui, style, Id::new("name-accept"), right, accept, ButtonKind::Suggested);
         let is_dismissed = event == Some(FieldEvent::Dismissed) || ui.shortcut(Modifiers::NONE, Keysym::Escape);

@@ -16,7 +16,8 @@ use rlibadwaita::widgets::{
 };
 use rtk::{
     Color, Rect,
-    window::{App, Id, Keysym, Modifiers, Ui, Waker, file_uri},
+    uri::file_uri,
+    window::{App, Id, Keysym, Modifiers, Ui, Waker},
 };
 
 use super::{ChooserAnswer, ChooserRequest, Purpose};
