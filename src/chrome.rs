@@ -6,7 +6,7 @@ use rlibadwaita::widgets::{FieldEvent, HeaderBar, ScrollArea, Style, TextField, 
 use rnome_settings_daemon::client::drives::Drive;
 use rtk::{
     Align, Color, Rect, Size,
-    window::{Id, Ui},
+    window::{Copied, CopiedFiles, DropKind, Id, Ui},
 };
 
 use crate::{
@@ -39,6 +39,7 @@ pub enum PlaceEvent {
     /// Opens a disk that nobody used yet.
     OpenDrive(Drive),
     Eject(Drive),
+    Dropped(Location, CopiedFiles),
 }
 
 /// Draws the list of places.
@@ -61,7 +62,18 @@ pub fn sidebar(
             let eject = Rect::new(row.right() - PLACE_HEIGHT, row.y, PLACE_HEIGHT, PLACE_HEIGHT).inset(PADDING / 2.0);
             let ejecting = mounted.map(|_| ui.sense(Id::new(("eject", index)), eject));
             let response = ui.sense(Id::new(("place", index)), row);
-            let at_rest = if place.location.as_ref() == Some(current) {
+            let kinds: &[DropKind] = if place.location.is_some() {
+                &[DropKind::Files]
+            } else {
+                &[]
+            };
+            let drop = ui.drop_area(row, kinds);
+            if let (Some(Copied::Files(files)), Some(location)) = (drop.dropped, &place.location) {
+                event = Some(PlaceEvent::Dropped(location.clone(), files));
+            }
+            let at_rest = if drop.is_over {
+                style.palette.selected
+            } else if place.location.as_ref() == Some(current) {
                 style.palette.control
             } else {
                 Color::TRANSPARENT

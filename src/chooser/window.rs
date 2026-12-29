@@ -116,6 +116,7 @@ impl ChooserWindow {
     ) -> io::Result<Self> {
         let mut tab = Tab::new(Location::Folder(start_folder(&request)), waker.clone());
         tab.takes_one = !request.takes_many;
+        tab.takes_drops = false;
         tab.shown = shown_files(&request);
         let mut name = TextField::new(request.name.clone());
         // The ending stays when the user types another name.
@@ -484,7 +485,7 @@ impl ChooserWindow {
                 self.order.choose(by);
                 self.tab.arrange(self.order, self.shows_hidden);
             }
-            Some(ViewEvent::FileMenu(_) | ViewEvent::FolderMenu(_)) | None => {}
+            Some(ViewEvent::FileMenu(_) | ViewEvent::FolderMenu(_) | ViewEvent::Dropped(..)) | None => {}
         }
         if event.is_some() {
             ui.refresh();
@@ -522,7 +523,7 @@ impl ChooserWindow {
         match event {
             Some(PlaceEvent::Go(location)) => self.tab.go_to(location),
             Some(PlaceEvent::OpenDrive(drive)) => self.drives.open(drive),
-            Some(PlaceEvent::Eject(_)) | None => return,
+            Some(PlaceEvent::Eject(_) | PlaceEvent::Dropped(..)) | None => return,
         }
         ui.refresh();
     }

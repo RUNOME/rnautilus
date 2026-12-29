@@ -1,6 +1,9 @@
 //! The window with its tabs, menus and questions.
 
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use rlibadwaita::widgets::{
     Answer, ButtonKind, HeaderBar, Menu, MenuItem, Question, ScrollArea, Style, StyleWatch, TabAction, TextField,
@@ -265,12 +268,33 @@ impl Files {
     }
 
     fn transfer(&mut self, copied: CopiedFiles) {
-        let Some(folder) = self.tab().location.folder() else {
-            return;
+        if let Some(folder) = self.tab().location.folder().map(Path::to_owned) {
+            self.transfer_to(folder, copied);
+        }
+    }
+
+    /// Puts dropped files in a folder or in the trash.
+    fn take_dropped(&mut self, to: Location, mut dropped: CopiedFiles) {
+        let folder = match to {
+            Location::Trash => {
+                self.start(Task::Trash(dropped.files), Direction::New);
+                return;
+            }
+            Location::Folder(folder) => folder,
         };
+        // A folder that was let go over itself stays where it is.
+        dropped.files.retain(|file| *file != folder);
+        // Files on another disk are copied, so that the disk keeps them.
+        dropped.is_cut &= files::are_on_disk_of(&dropped.files, &folder);
+        if !dropped.files.is_empty() {
+            self.transfer_to(folder, dropped);
+        }
+    }
+
+    fn transfer_to(&mut self, to: PathBuf, copied: CopiedFiles) {
         let transfer = Transfer {
             files: copied.files,
-            to: folder.to_owned(),
+            to,
             is_move: copied.is_cut,
         };
         match transfer.conflicts() {
@@ -598,11 +622,10 @@ impl Files {
             Some(ViewEvent::Sort(by)) => self.act(Action::SortBy(by), ui),
             Some(ViewEvent::FileMenu(at)) => self.menu.open(MenuKind::File, at),
             Some(ViewEvent::FolderMenu(at)) => self.menu.open(MenuKind::Folder, at),
-            None => {}
+            Some(ViewEvent::Dropped(to, files)) => self.take_dropped(to, files),
+            None => return,
         }
-        if event.is_some() {
-            ui.refresh();
-        }
+        ui.refresh();
     }
 
     fn sidebar(&mut self, ui: &mut Ui, style: &Style, area: Rect) {
@@ -618,6 +641,7 @@ impl Files {
                 self.leave_drive(&drive);
                 self.drives.eject(drive);
             }
+            Some(PlaceEvent::Dropped(to, files)) => self.take_dropped(to, files),
             None => return,
         }
         ui.refresh();

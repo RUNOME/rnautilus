@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File, FileTimes},
     io::{self, Read},
-    os::unix::fs::symlink,
+    os::unix::fs::{MetadataExt, symlink},
     path::{Path, PathBuf},
 };
 
@@ -162,6 +162,16 @@ pub fn free_path(folder: &Path, name: &str) -> PathBuf {
         path = folder.join(format!("{stem} ({number}){ending}"));
     }
     path
+}
+
+/// Returns whether files reach a folder without being copied, since they are on the same disk.
+pub fn are_on_disk_of(files: &[PathBuf], folder: &Path) -> bool {
+    let Ok(disk) = folder.metadata().map(|data| data.dev()) else {
+        return false;
+    };
+    files
+        .iter()
+        .all(|file| file.symlink_metadata().is_ok_and(|data| data.dev() == disk))
 }
 
 #[cfg(test)]

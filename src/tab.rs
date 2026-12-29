@@ -36,6 +36,10 @@ pub struct Tab {
     pub shown: Shown,
     /// Whether only one file can be selected.
     pub takes_one: bool,
+    /// Whether files can be dropped here.
+    pub takes_drops: bool,
+    /// The selected file that was pressed, which is left as the only one unless it is dragged.
+    pub narrows_to: Option<usize>,
     /// The files that are shown.
     pub entries: Vec<Entry>,
     pub problem: Option<String>,
@@ -63,6 +67,8 @@ impl Tab {
             all: Vec::new(),
             shown: Shown::Everything,
             takes_one: false,
+            takes_drops: true,
+            narrows_to: None,
             entries: Vec::new(),
             problem: None,
             is_loading: false,

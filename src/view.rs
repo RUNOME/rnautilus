@@ -1,11 +1,11 @@
 //! Draws the files of a tab as icons or as a list.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rlibadwaita::widgets::{Style, Thumbnails};
 use rtk::{
-    Align, Color, Point, Rect, Size, TextStyle,
-    window::{Id, Keysym, Modifiers, Ui},
+    Align, Canvas, Color, Point, Rect, Size, TextStyle,
+    window::{Copied, CopiedFiles, Dragged, DropKind, Id, Keysym, Modifiers, Request, Ui},
 };
 
 use crate::{
@@ -44,12 +44,14 @@ pub enum ViewKind {
 }
 
 /// What the user did in the view.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
     Open,
     FileMenu(Point),
     FolderMenu(Point),
     Sort(SortBy),
+    /// Files were dropped on a folder.
+    Dropped(Location, CopiedFiles),
 }
 
 /// Where each file is, measured from the top of the content.
@@ -285,6 +287,43 @@ fn follow_keys(ui: &mut Ui, tab: &mut Tab, grid: Grid, area_height: f32) {
     }
 }
 
+/// Draws the pressed file and how many go with it, as the picture next to the pointer.
+fn drag_picture(ui: &mut Ui, painter: &mut Painter, entry: &Entry, count: usize) -> Canvas {
+    const POINTER_ROOM: f32 = 12.0;
+    const COUNT_SIZE: f32 = 24.0;
+    let size = Size::new(TILE_WIDTH + POINTER_ROOM, TILE_HEIGHT + POINTER_ROOM);
+    let picture = Canvas::new(size, ui.canvas.scale());
+    let window = std::mem::replace(ui.canvas, picture);
+    let tile = Rect::new(POINTER_ROOM, POINTER_ROOM, TILE_WIDTH, TILE_HEIGHT);
+    let icon = painter.tile(ui, entry, tile);
+    if count > 1 {
+        let palette = painter.style.palette;
+        let corner = Point::new(icon.right(), icon.y);
+        let mark = Rect::centered_at(corner, Size::new(COUNT_SIZE, COUNT_SIZE));
+        ui.canvas.fill_circle(corner, COUNT_SIZE / 2.0, palette.accent);
+        let text = TextStyle {
+            color: palette.accent_text,
+            ..painter.style.small().align(Align::Center)
+        };
+        ui.text.draw(ui.canvas, &count.to_string(), mark, text);
+    }
+    std::mem::replace(ui.canvas, window)
+}
+
+/// Lets the user drop files on a folder and marks it while they hang over it.
+fn drop_on(ui: &mut Ui, style: &Style, folder: &Location, place: Rect) -> Option<ViewEvent> {
+    const FRAME_WIDTH: f32 = 2.0;
+    let response = ui.drop_area(place, &[DropKind::Files]);
+    if response.is_over {
+        ui.canvas
+            .stroke_rounded(place.inset(FRAME_WIDTH), RADIUS, FRAME_WIDTH, style.palette.accent);
+    }
+    match response.dropped {
+        Some(Copied::Files(files)) => Some(ViewEvent::Dropped(folder.clone(), files)),
+        _ => None,
+    }
+}
+
 /// Lets the pointer draw a frame around files.
 fn follow_band(ui: &mut Ui, style: &Style, tab: &mut Tab, grid: Grid, content: Rect, area: Rect) -> Option<ViewEvent> {
     let response = ui.sense(Id::new("files"), area);
@@ -383,8 +422,23 @@ pub fn show(
             let modifiers = ui.input.modifiers;
             let is_selected = tab.is_selected(&tab.entries[index]);
             if response.pressed.is_some() && !response.is_double_clicked {
-                tab.select(index, modifiers.is_ctrl, modifiers.is_shift);
+                // Several selected files stay selected, since the user may want to drag them.
+                let may_drag = is_selected && modifiers == Modifiers::NONE;
+                tab.narrows_to = may_drag.then_some(index);
+                if !may_drag {
+                    tab.select(index, modifiers.is_ctrl, modifiers.is_shift);
+                }
                 ui.refresh();
+            }
+            if response.is_clicked && tab.narrows_to.take() == Some(index) {
+                tab.select(index, false, false);
+                ui.refresh();
+            }
+            if response.is_dragged && is_selected && tab.location != Location::Trash {
+                let files: Vec<PathBuf> = tab.selection().iter().map(|entry| entry.path.clone()).collect();
+                let picture = drag_picture(ui, &mut painter, &tab.entries[index], files.len());
+                let content = Copied::Files(CopiedFiles { files, is_cut: false });
+                ui.request(Request::Drag(Dragged { content, picture }));
             }
             if response.is_double_clicked {
                 event = Some(ViewEvent::Open);
@@ -405,7 +459,15 @@ pub fn show(
                 ui.canvas
                     .stroke_rounded(cell.inset(2.0), RADIUS, 1.0, style.palette.accent);
             }
-            painter.entry(ui, &tab.entries[index], cell);
+            let entry = &tab.entries[index];
+            painter.entry(ui, entry, cell);
+            if tab.takes_drops && entry.is_folder() && tab.location != Location::Trash {
+                let folder = Location::Folder(entry.path.clone());
+                event = drop_on(ui, style, &folder, cell).or(event);
+            }
+        }
+        if tab.takes_drops && !has_search {
+            event = event.or(drop_on(ui, style, &tab.location, area));
         }
         event.or(follow_band(ui, style, tab, grid, content, area))
     });
