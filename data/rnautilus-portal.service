@@ -1,5 +1,5 @@
 [Unit]
-Description=RNOME file chooser
+Description=RUNOME file chooser
 PartOf=graphical-session.target
 
 [Service]

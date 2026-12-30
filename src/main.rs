@@ -1,4 +1,4 @@
-//! The file manager of the RNOME desktop.
+//! The file manager of the RUNOME desktop.
 
 mod app;
 mod chooser;
@@ -46,14 +46,14 @@ fn location_from(argument: OsString) -> Location {
     Location::Folder(path::absolute(&path).unwrap_or(path))
 }
 
-const APP_ID: &str = "org.rnome.Nautilus";
+const APP_ID: &str = "org.runome.Nautilus";
 /// Answers programs that want the user to choose files.
 const PORTAL_OPTION: &str = "--portal";
 /// Shows the window for one such request, which comes from the input.
 const CHOOSER_OPTION: &str = "--choose";
 
 fn main() -> ExitCode {
-    let filter = EnvFilter::try_from_env("RNOME_LOG").unwrap_or_else(|_| EnvFilter::new("warn"));
+    let filter = EnvFilter::try_from_env("RUNOME_LOG").unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)

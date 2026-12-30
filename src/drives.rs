@@ -2,11 +2,11 @@
 
 use std::path::PathBuf;
 
-use rnome_settings_daemon::client::{
+use rtk::window::Waker;
+use runome_settings_daemon::client::{
     ServiceLink,
     drives::{Drive, DriveRequest, Drives},
 };
-use rtk::window::Waker;
 
 pub struct DriveList {
     /// None when the thread for it could not start.

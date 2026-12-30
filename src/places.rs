@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rnome_settings_daemon::client::drives::{DRIVE_FOLDERS, Drive};
+use runome_settings_daemon::client::drives::{DRIVE_FOLDERS, Drive};
 
 /// File systems without files of the user.
 const SYSTEM_KINDS: [&str; 19] = [

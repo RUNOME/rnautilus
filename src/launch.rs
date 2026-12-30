@@ -38,7 +38,7 @@ pub fn open_with(app: &App, files: &[PathBuf]) -> Result<(), String> {
 }
 
 pub fn open_terminal(folder: &Path) -> Result<(), String> {
-    start(Command::new("rnome-console").arg("--working-directory").arg(folder))
+    start(Command::new("runome-console").arg("--working-directory").arg(folder))
         .map_err(|error| format!("The terminal cannot be opened: {error}"))
 }
 

@@ -7,8 +7,8 @@ built=${CARGO_TARGET_DIR:-target}/release
 root=${DESTDIR:-}
 files="\
 755 $built/rnautilus /usr/bin/rnautilus
-644 data/org.rnome.Nautilus.desktop /usr/share/applications/org.rnome.Nautilus.desktop
-644 data/org.rnome.Nautilus.svg /usr/share/icons/hicolor/scalable/apps/org.rnome.Nautilus.svg
+644 data/org.runome.Nautilus.desktop /usr/share/applications/org.runome.Nautilus.desktop
+644 data/org.runome.Nautilus.svg /usr/share/icons/hicolor/scalable/apps/org.runome.Nautilus.svg
 644 data/rnautilus-portal.service /usr/lib/systemd/user/rnautilus-portal.service
 644 data/org.freedesktop.impl.portal.desktop.rnautilus.service /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.rnautilus.service
 644 data/rnautilus.portal /usr/share/xdg-desktop-portal/portals/rnautilus.portal"

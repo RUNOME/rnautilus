@@ -3,11 +3,11 @@
 use std::path::Path;
 
 use rlibadwaita::widgets::{FieldEvent, HeaderBar, ScrollArea, Style, TextField, symbol_button};
-use rnome_settings_daemon::client::drives::Drive;
 use rtk::{
     Align, Color, Rect, Size,
     window::{Copied, CopiedFiles, DropKind, Id, Ui},
 };
+use runome_settings_daemon::client::drives::Drive;
 
 use crate::{
     job::Job,

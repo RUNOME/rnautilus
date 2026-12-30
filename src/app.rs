@@ -9,13 +9,13 @@ use rlibadwaita::widgets::{
     Answer, ButtonKind, HeaderBar, Menu, MenuItem, Question, ScrollArea, Style, StyleWatch, TabAction, TextField,
     Thumbnails, symbol_button, tab_bar,
 };
-use rnome_settings_daemon::client::drives::{Drive, is_on};
 use rtk::{
     Color, Point, Rect,
     apps::App,
     file_apps::{self, FileApps},
     window::{App as Window, CopiedFiles, Event, Id, Keysym, Modifiers, Request, Ui, Waker},
 };
+use runome_settings_daemon::client::drives::{Drive, is_on};
 
 use crate::{
     chrome::{self, PlaceEvent},
