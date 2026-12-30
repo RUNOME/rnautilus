@@ -570,6 +570,8 @@ impl Files {
         if self.jobs.is_empty() {
             self.is_closing = true;
         } else {
+            // An open menu would take the first click on the question.
+            self.menu.close();
             self.asking = Some(Asking::Close);
         }
     }
@@ -846,7 +848,7 @@ impl Files {
     }
 
     fn follow_pasted_files(&mut self, ui: &mut Ui) {
-        while let Some(copied) = ui.input.take(|event| match event {
+        while let Some(copied) = ui.take(|event| match event {
             Event::PastedFiles(copied) => Some(copied.clone()),
             _ => None,
         }) {
