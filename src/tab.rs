@@ -205,7 +205,7 @@ impl Tab {
         self.selection().into_iter().map(|entry| entry.path.clone()).collect()
     }
 
-    fn select_only(&mut self, path: Option<PathBuf>) {
+    pub fn select_only(&mut self, path: Option<PathBuf>) {
         self.selected = path.iter().cloned().collect();
         self.cursor.clone_from(&path);
         self.anchor = path;

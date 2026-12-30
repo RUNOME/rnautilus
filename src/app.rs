@@ -8,8 +8,8 @@ use std::{
 };
 
 use rlibadwaita::widgets::{
-    Answer, ButtonKind, Chooser, ChooserEvent, HeaderBar, Menu, MenuItem, Question, ScrollArea, Style, StyleWatch,
-    TabAction, TextField, Thumbnails, symbol_button, tab_bar,
+    Answer, ButtonKind, Chooser, ChooserEvent, FieldEvent, HeaderBar, Menu, MenuItem, Question, ScrollArea, Style,
+    StyleWatch, TabAction, TextField, Thumbnails, symbol_button, tab_bar,
 };
 use rtk::{
     Color, Point, Rect,
@@ -42,6 +42,7 @@ use crate::{
 
 const MAX_UNDO_STEPS: usize = 50;
 /// More problems than this do not fit into one message.
+const PATH_FIELD: &str = "typed-path";
 const MAX_SHOWN_PROBLEMS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +63,10 @@ enum Action {
     CloseTab,
     NextTab,
     PreviousTab,
+    MoveTabRight,
+    MoveTabLeft,
+    ReopenTab,
+    TypePath,
     Back,
     Forward,
     Up,
@@ -91,9 +96,10 @@ enum Action {
     List,
     SortBy(SortBy),
     Properties,
+    ShowMenu,
 }
 
-const SHORTCUTS: [(Modifiers, Keysym, Action); 33] = [
+const SHORTCUTS: [(Modifiers, Keysym, Action); 39] = [
     (Modifiers::NONE, Keysym::Return, Action::Open),
     (Modifiers::NONE, Keysym::KP_Enter, Action::Open),
     (Modifiers::ALT, Keysym::Down, Action::Open),
@@ -103,6 +109,12 @@ const SHORTCUTS: [(Modifiers, Keysym, Action); 33] = [
     (Modifiers::CTRL, Keysym::w, Action::CloseTab),
     (Modifiers::CTRL, Keysym::Page_Down, Action::NextTab),
     (Modifiers::CTRL, Keysym::Page_Up, Action::PreviousTab),
+    (Modifiers::CTRL_SHIFT, Keysym::Page_Down, Action::MoveTabRight),
+    (Modifiers::CTRL_SHIFT, Keysym::Page_Up, Action::MoveTabLeft),
+    (Modifiers::CTRL_SHIFT, Keysym::t, Action::ReopenTab),
+    (Modifiers::CTRL, Keysym::l, Action::TypePath),
+    (Modifiers::NONE, Keysym::slash, Action::TypePath),
+    (Modifiers::NONE, Keysym::F10, Action::ShowMenu),
     (Modifiers::ALT, Keysym::Left, Action::Back),
     (Modifiers::ALT, Keysym::Right, Action::Forward),
     (Modifiers::ALT, Keysym::Up, Action::Up),
@@ -185,6 +197,10 @@ pub struct Files {
     starred: Vec<PathBuf>,
     menu: Menu<MenuKind>,
     search: TextField,
+    /// The path that is typed in place of the path bar.
+    typed_path: Option<TextField>,
+    /// Where the closed tabs were, the last one at the end.
+    closed: Vec<Location>,
     naming: Option<NameDialog>,
     /// The kinds of new documents with the list to pick one from.
     picking: Option<(Vec<Template>, Chooser)>,
@@ -204,6 +220,15 @@ pub struct Files {
 /// Returns the folder to watch for changes of a list.
 fn list_folder(list: Option<PathBuf>) -> Option<PathBuf> {
     list?.parent().map(Path::to_owned)
+}
+
+/// Returns the path that was typed, where a tilde stands for the home folder.
+fn typed_path(text: &str, home: Option<&Path>) -> PathBuf {
+    let text = text.trim();
+    let Some((home, below)) = home.zip(text.strip_prefix('~')) else {
+        return PathBuf::from(text);
+    };
+    home.join(below.trim_start_matches('/'))
 }
 
 fn count_text(count: usize) -> String {
@@ -240,6 +265,8 @@ impl Files {
             shows_hidden: false,
             menu: Menu::default(),
             search: TextField::default(),
+            typed_path: None,
+            closed: Vec::new(),
             naming: None,
             picking: None,
             archive_dialog: None,
@@ -533,7 +560,7 @@ impl Files {
             self.waker.wake();
             return;
         }
-        self.tabs.remove(index);
+        self.closed.push(self.tabs.remove(index).location);
         if self.selected > index || self.selected == self.tabs.len() {
             self.selected -= 1;
         }
@@ -606,6 +633,18 @@ impl Files {
             Action::CloseTab => self.close_tab(self.selected),
             Action::NextTab => self.selected = (self.selected + 1) % count,
             Action::PreviousTab => self.selected = (self.selected + count - 1) % count,
+            Action::MoveTabRight => self.move_tab((self.selected + 1).min(count - 1)),
+            Action::MoveTabLeft => self.move_tab(self.selected.saturating_sub(1)),
+            Action::ReopenTab => {
+                if let Some(location) = self.closed.pop() {
+                    self.tabs.push(Tab::new(location, self.waker.clone()));
+                    self.selected = count;
+                }
+            }
+            Action::TypePath => self.type_path(ui),
+            Action::ShowMenu => self
+                .menu
+                .open(MenuKind::Main, Point::new(ui.area.right(), HeaderBar::HEIGHT)),
             Action::Back => self.tab().go_back(),
             Action::Forward => self.tab().go_forward(),
             Action::Up => self.tab().go_up(),
@@ -701,6 +740,65 @@ impl Files {
         chrome::toggle_search(ui, &mut self.tabs[self.selected], &mut self.search);
     }
 
+    fn move_tab(&mut self, place: usize) {
+        self.tabs.swap(self.selected, place);
+        self.selected = place;
+    }
+
+    /// Lets the user type a path, starting with the one of the open folder.
+    fn type_path(&mut self, ui: &mut Ui) {
+        let tab = &mut self.tabs[self.selected];
+        tab.set_search(None);
+        let folder = tab.location.folder().map(|folder| folder.display().to_string());
+        let text = folder.map_or_else(|| "/".to_owned(), |folder| format!("{}/", folder.trim_end_matches('/')));
+        let mut field = TextField::default();
+        let end = text.len();
+        field.set_text(text);
+        field.select(end, end);
+        self.typed_path = Some(field);
+        ui.focus(Id::new(PATH_FIELD));
+    }
+
+    /// Goes to a typed path, or selects the file there.
+    fn go_to_typed(&mut self, text: &str) {
+        let path = typed_path(text, std::env::home_dir().as_deref());
+        let problem = match fs::metadata(&path) {
+            Ok(found) if found.is_dir() => {
+                self.tab().go_to(Location::Folder(path));
+                return;
+            }
+            Ok(_) => {
+                if let Some(folder) = path.parent().map(Path::to_owned) {
+                    self.tab().go_to(Location::Folder(folder));
+                    self.tab().select_only(Some(path));
+                }
+                return;
+            }
+            Err(error) => error,
+        };
+        self.report(Err(format!("{}: {problem}", path.display())));
+    }
+
+    /// Draws the typed path and returns whether it is still open.
+    fn show_typed_path(&mut self, ui: &mut Ui, style: &Style, place: Rect) -> bool {
+        let id = Id::new(PATH_FIELD);
+        let Some(field) = &mut self.typed_path else {
+            return false;
+        };
+        let event = field.show(ui, style, id, place, "Path of a folder");
+        let is_done = matches!(event, Some(FieldEvent::Submitted | FieldEvent::Dismissed)) || !ui.has_focus(id);
+        if is_done {
+            let text = field.text().to_owned();
+            self.typed_path = None;
+            if event == Some(FieldEvent::Submitted) {
+                self.go_to_typed(&text);
+            }
+            ui.focus(Id::new("files"));
+            ui.refresh();
+        }
+        true
+    }
+
     fn header(&mut self, ui: &mut Ui, style: &Style, area: Rect) -> Rect {
         let (mut header, rest) = HeaderBar::new(ui, style, area, true);
         let is_searching = self.tabs[self.selected].search.is_some();
@@ -721,15 +819,20 @@ impl Files {
             self.act(Action::Search, ui);
         }
         let place = header.free_area();
-        chrome::path_or_search(ui, style, place, &mut self.tabs[self.selected], &mut self.search);
+        if !self.show_typed_path(ui, style, place) {
+            chrome::path_or_search(ui, style, place, &mut self.tabs[self.selected], &mut self.search);
+        }
         header.move_window(ui);
         rest
     }
 
     fn follow_keys(&mut self, ui: &mut Ui) {
         // The search field needs the keys for itself.
-        if chrome::is_typing_search(ui, self.tab()) {
+        if chrome::is_typing_search(ui, self.tab()) || self.typed_path.is_some() {
             return;
+        }
+        if let Some(place) = ui.tab_shortcut().filter(|place| *place < self.tabs.len()) {
+            self.selected = place;
         }
         for (modifiers, key, action) in SHORTCUTS {
             while ui.shortcut(modifiers, key) {
@@ -867,6 +970,9 @@ impl Files {
                 let mut items = vec![
                     MenuItem::new("New Window", "Ctrl+N", Action::NewWindow),
                     MenuItem::new("New Tab", "Ctrl+T", Action::NewTab),
+                    MenuItem::new("Reopen Closed Tab", "Ctrl+Shift+T", Action::ReopenTab)
+                        .enabled_if(!self.closed.is_empty()),
+                    MenuItem::new("Enter a Path…", "Ctrl+L", Action::TypePath),
                     MenuItem::new("New Folder…", "Ctrl+Shift+N", Action::NewFolder).enabled_if(is_folder),
                     MenuItem::new("New Document…", "", Action::NewDocument).enabled_if(is_folder),
                     MenuItem::Line,
@@ -1217,5 +1323,18 @@ impl Window for Files {
     fn may_close(&mut self) -> bool {
         self.try_close();
         self.is_closing && self.jobs.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tilde_stands_for_the_home_folder() {
+        let home = Path::new("/home/one");
+        assert_eq!(typed_path("~/Music ", Some(home)), Path::new("/home/one/Music"));
+        assert_eq!(typed_path("~", Some(home)), home);
+        assert_eq!(typed_path("/etc", Some(home)), Path::new("/etc"));
     }
 }
