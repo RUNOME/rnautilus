@@ -1,5 +1,5 @@
 [Unit]
-Description=RUNOME file chooser
+Description=RUNOME file chooser and file manager for other programs
 PartOf=graphical-session.target
 
 [Service]

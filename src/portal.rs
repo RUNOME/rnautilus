@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info};
 use zbus::{ObjectServer, OwnedObjectPath, Type, as_variant::optional, connection, fdo};
 
-use crate::chooser::{Choice, ChooserRequest, FileFilter, Purpose, read_answer, start_window};
+use crate::{
+    chooser::{Choice, ChooserRequest, FileFilter, Purpose, read_answer, start_window},
+    file_manager,
+};
 
 const NAME: &str = "org.freedesktop.impl.portal.desktop.rnautilus";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -244,6 +247,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             .build()
             .await?;
         info!("Programs can ask for files");
+        file_manager::serve(&session).await?;
         session.closed().await;
         Ok(())
     })

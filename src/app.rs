@@ -259,6 +259,13 @@ impl Files {
         Ok(files)
     }
 
+    /// Selects some files in each tab, starting with the first one.
+    pub fn select_in_tabs<'a>(&mut self, files: impl Iterator<Item = &'a [PathBuf]>) {
+        for (tab, files) in self.tabs.iter_mut().zip(files) {
+            tab.select_new(files);
+        }
+    }
+
     fn tab(&mut self) -> &mut Tab {
         &mut self.tabs[self.selected]
     }

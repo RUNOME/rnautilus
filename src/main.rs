@@ -9,6 +9,7 @@ mod collections;
 mod dialog;
 mod drives;
 mod entry;
+mod file_manager;
 mod files;
 mod filter;
 mod job;
@@ -26,6 +27,7 @@ mod view;
 use std::{
     env,
     ffi::OsString,
+    io,
     path::{self, PathBuf},
     process::ExitCode,
 };
@@ -38,7 +40,7 @@ use rtk::{
 use tracing::error;
 use tracing_subscriber::EnvFilter;
 
-use crate::{app::Files, archive::Format, places::Location};
+use crate::{app::Files, archive::Format, file_manager::SELECT_OPTION, places::Location};
 
 /// Understands a path or address from the command line.
 fn location_from(argument: OsString) -> Location {
@@ -67,6 +69,11 @@ fn take_archive(location: &mut Location) -> Option<PathBuf> {
 }
 
 const APP_ID: &str = "org.runome.Nautilus";
+const WINDOW: WindowOptions = WindowOptions {
+    app_id: APP_ID,
+    size: Size::new(920.0, 600.0),
+    min_size: Size::new(380.0, 260.0),
+};
 /// Answers programs that want the user to choose files.
 const PORTAL_OPTION: &str = "--portal";
 /// Shows the window for one such request, which comes from the input.
@@ -81,6 +88,7 @@ fn main() -> ExitCode {
     let result = match env::args_os().nth(1) {
         Some(option) if option == PORTAL_OPTION => portal::run(),
         Some(option) if option == CHOOSER_OPTION => chooser::run(),
+        Some(option) if option == SELECT_OPTION => show_selected(env::args_os().skip(2).map(PathBuf::from)),
         _ => show_files(),
     };
     match result {
@@ -98,19 +106,53 @@ fn show_files() -> Result<(), Box<dyn std::error::Error>> {
         let home = env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         locations.push(Location::Folder(home));
     }
-    let options = WindowOptions {
-        app_id: APP_ID,
-        size: Size::new(920.0, 600.0),
-        min_size: Size::new(380.0, 260.0),
-    };
     let archive = locations.iter_mut().find_map(take_archive);
-    run(options, |waker| Files::new(waker, locations, archive))?;
+    run(WINDOW, |waker| Files::new(waker, locations, archive))?;
+    Ok(())
+}
+
+/// Puts files that are in the same folder together.
+fn by_folder(files: impl Iterator<Item = PathBuf>) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let mut folders: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+    for file in files {
+        let folder = file.parent().unwrap_or(&file).to_owned();
+        match folders.iter_mut().find(|(known, _)| *known == folder) {
+            Some((_, files)) => files.push(file),
+            None => folders.push((folder, vec![file])),
+        }
+    }
+    folders
+}
+
+/// Shows files in their folders, with one tab for each folder.
+fn show_selected(files: impl Iterator<Item = PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let folders = by_folder(files);
+    if folders.is_empty() {
+        return Err(format!("{SELECT_OPTION} needs a file").into());
+    }
+    run(WINDOW, |waker| {
+        let locations = folders.iter().map(|(folder, _)| Location::Folder(folder.clone()));
+        let mut window = Files::new(waker, locations.collect(), None)?;
+        window.select_in_tabs(folders.iter().map(|(_, files)| files.as_slice()));
+        Ok::<_, io::Error>(window)
+    })?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_of_a_folder_share_a_tab() {
+        let files = ["/a/1", "/b/2", "/a/3"].map(PathBuf::from);
+        let folders = by_folder(files.into_iter());
+        let counts: Vec<_> = folders
+            .iter()
+            .map(|(folder, files)| (folder.to_str(), files.len()))
+            .collect();
+        assert_eq!(counts, [(Some("/a"), 2), (Some("/b"), 1)]);
+    }
 
     #[test]
     fn paths_and_addresses_are_understood() {
