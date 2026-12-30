@@ -8,7 +8,11 @@ use rtk::{
     window::{Id, Keysym, Modifiers, Ui},
 };
 
-use crate::dialog::{self, CONTROL_HEIGHT, GAP, PADDING, TITLE_HEIGHT};
+use crate::{
+    dialog::{self, CONTROL_HEIGHT, GAP, PADDING, TITLE_HEIGHT},
+    files,
+    templates::Template,
+};
 
 const WIDTH: f32 = 380.0;
 const NOTE_HEIGHT: f32 = 24.0;
@@ -18,6 +22,7 @@ const MAX_NAME_BYTES: usize = 255;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Purpose {
     NewFolder,
+    NewDocument(Template),
     Rename(PathBuf),
 }
 
@@ -37,7 +42,7 @@ pub enum NameEvent {
 }
 
 /// Returns why a name cannot be used.
-fn problem_with(folder: &Path, name: &str) -> Option<&'static str> {
+pub fn problem_with(folder: &Path, name: &str) -> Option<&'static str> {
     if name.contains('/') {
         Some("A name cannot contain a slash.")
     } else if name == "." || name == ".." {
@@ -57,6 +62,20 @@ impl NameDialog {
             purpose: Purpose::NewFolder,
             folder,
             field: TextField::default(),
+            is_new: true,
+        }
+    }
+
+    pub fn new_document(folder: PathBuf, template: Template) -> Self {
+        let free = files::free_path(&folder, &template.file_name);
+        let name = free.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut field = TextField::new(name.clone());
+        // The ending stays when the user types another name.
+        field.select(0, Path::new(&name).file_stem().map_or(0, |stem| stem.len()));
+        Self {
+            purpose: Purpose::NewDocument(template),
+            folder,
+            field,
             is_new: true,
         }
     }
@@ -83,6 +102,7 @@ impl NameDialog {
         }
         let (title, accept) = match self.purpose {
             Purpose::NewFolder => ("New Folder", "Create"),
+            Purpose::NewDocument(_) => ("New Document", "Create"),
             Purpose::Rename(_) => ("Rename", "Rename"),
         };
         let height = PADDING * 2.0 + TITLE_HEIGHT + GAP + CONTROL_HEIGHT * 2.0 + NOTE_HEIGHT;

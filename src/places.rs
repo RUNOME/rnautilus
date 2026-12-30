@@ -91,6 +91,19 @@ fn user_folder(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
     (path != home && path.is_dir()).then_some(path)
 }
 
+/// Returns the text of the settings file for user folders.
+fn user_folders(home: &Path) -> String {
+    let settings = env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
+    fs::read_to_string(settings.join("user-dirs.dirs")).unwrap_or_default()
+}
+
+/// Returns the folder with the files that new documents can start from.
+pub fn templates_folder() -> Option<PathBuf> {
+    let home = env::home_dir()?;
+    user_folder(&user_folders(&home), "TEMPLATES", &home)
+        .or_else(|| Some(home.join("Templates")).filter(|folder| folder.is_dir()))
+}
+
 /// Turns the escapes in the system's list of disks back into letters.
 fn unescape(text: &str) -> PathBuf {
     const OCTAL_DIGITS: usize = 3;
@@ -153,8 +166,7 @@ pub fn places(drives: &[Drive]) -> Vec<Place> {
     };
     let mut places = Vec::new();
     if let Some(home) = env::home_dir() {
-        let config = env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
-        let text = fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+        let text = user_folders(&home);
         places.push(place(
             "Home".to_owned(),
             "user-home-symbolic",

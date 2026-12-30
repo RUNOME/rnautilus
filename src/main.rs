@@ -1,6 +1,8 @@
 //! The file manager of the RUNOME desktop.
 
 mod app;
+mod archive;
+mod archive_dialogs;
 mod chooser;
 mod chrome;
 mod dialog;
@@ -16,6 +18,7 @@ mod open_with;
 mod places;
 mod portal;
 mod tab;
+mod templates;
 mod trash;
 mod view;
 
@@ -34,7 +37,7 @@ use rtk::{
 use tracing::error;
 use tracing_subscriber::EnvFilter;
 
-use crate::{app::Files, places::Location};
+use crate::{app::Files, archive::Format, places::Location};
 
 /// Understands a path or address from the command line.
 fn location_from(argument: OsString) -> Location {
@@ -44,6 +47,16 @@ fn location_from(argument: OsString) -> Location {
     }
     let path = path_from_uri(&text).unwrap_or_else(|| PathBuf::from(&argument));
     Location::Folder(path::absolute(&path).unwrap_or(path))
+}
+
+/// Shows the folder of an archive in its place and returns the archive.
+fn take_archive(location: &mut Location) -> Option<PathBuf> {
+    let path = location.folder()?.to_owned();
+    if !path.is_file() || Format::of(&path).is_none() {
+        return None;
+    }
+    *location = Location::Folder(path.parent()?.to_owned());
+    Some(path)
 }
 
 const APP_ID: &str = "org.runome.Nautilus";
@@ -83,7 +96,8 @@ fn show_files() -> Result<(), Box<dyn std::error::Error>> {
         size: Size::new(920.0, 600.0),
         min_size: Size::new(380.0, 260.0),
     };
-    run(options, |waker| Files::new(waker, locations))?;
+    let archive = locations.iter_mut().find_map(take_archive);
+    run(options, |waker| Files::new(waker, locations, archive))?;
     Ok(())
 }
 

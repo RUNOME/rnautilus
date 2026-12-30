@@ -3,11 +3,13 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::mpsc::{Receiver, channel},
+    thread,
 };
 
 use rlibadwaita::widgets::{
-    Answer, ButtonKind, HeaderBar, Menu, MenuItem, Question, ScrollArea, Style, StyleWatch, TabAction, TextField,
-    Thumbnails, symbol_button, tab_bar,
+    Answer, ButtonKind, Chooser, ChooserEvent, HeaderBar, Menu, MenuItem, Question, ScrollArea, Style, StyleWatch,
+    TabAction, TextField, Thumbnails, symbol_button, tab_bar,
 };
 use rtk::{
     Color, Point, Rect,
@@ -18,6 +20,9 @@ use rtk::{
 use runome_settings_daemon::client::drives::{Drive, is_on};
 
 use crate::{
+    archive::{Format, Password},
+    archive_dialogs::{self, ArchiveEvent, ArchiveView, CompressDialog, CompressEvent, PasswordDialog, PasswordEvent},
+    chooser::ask_for_folder,
     chrome::{self, PlaceEvent},
     drives::DriveList,
     entry::{Entry, Order, SortBy, permissions_text, size_text},
@@ -29,6 +34,7 @@ use crate::{
     open_with::{OpenWith, OpenWithEvent},
     places::{Location, Place, places},
     tab::Tab,
+    templates::{self, Template},
     trash,
     view::{self, ViewEvent, ViewKind},
 };
@@ -61,6 +67,10 @@ enum Action {
     Home,
     Reload,
     NewFolder,
+    NewDocument,
+    Compress,
+    ExtractHere,
+    ExtractTo,
     Rename,
     Cut,
     Copy,
@@ -142,6 +152,19 @@ enum Direction {
     Redo,
 }
 
+enum ArchiveDialog {
+    Compress(CompressDialog),
+    Password(PasswordDialog),
+    View(ArchiveView),
+}
+
+/// Archives that wait until the user picked a folder for them.
+struct Elsewhere {
+    archives: Vec<PathBuf>,
+    password: Option<Password>,
+    folder: Receiver<io::Result<Option<PathBuf>>>,
+}
+
 pub struct Files {
     waker: Waker,
     style: StyleWatch,
@@ -158,6 +181,12 @@ pub struct Files {
     menu: Menu<MenuKind>,
     search: TextField,
     naming: Option<NameDialog>,
+    /// The kinds of new documents with the list to pick one from.
+    picking: Option<(Vec<Template>, Chooser)>,
+    archive_dialog: Option<ArchiveDialog>,
+    /// Passwords to ask for once no other dialog is open.
+    locked: Vec<PasswordDialog>,
+    elsewhere: Option<Elsewhere>,
     opening: Option<OpenWith>,
     asking: Option<Asking>,
     jobs: Vec<Job>,
@@ -176,12 +205,13 @@ fn count_text(count: usize) -> String {
 }
 
 impl Files {
-    pub fn new(waker: Waker, locations: Vec<Location>) -> io::Result<Self> {
+    /// Starts with some places and maybe with a look into an archive.
+    pub fn new(waker: Waker, locations: Vec<Location>, archive: Option<PathBuf>) -> io::Result<Self> {
         let tabs = locations
             .into_iter()
             .map(|location| Tab::new(location, waker.clone()))
             .collect();
-        Ok(Self {
+        let mut files = Self {
             style: StyleWatch::start(waker.clone()),
             tabs,
             selected: 0,
@@ -197,6 +227,10 @@ impl Files {
             menu: Menu::default(),
             search: TextField::default(),
             naming: None,
+            picking: None,
+            archive_dialog: None,
+            locked: Vec::new(),
+            elsewhere: None,
             opening: None,
             asking: None,
             jobs: Vec::new(),
@@ -204,7 +238,11 @@ impl Files {
             undo: Vec::new(),
             redo: Vec::new(),
             is_closing: false,
-        })
+        };
+        if let Some(archive) = archive {
+            files.look_into(archive, None);
+        }
+        Ok(files)
     }
 
     fn tab(&mut self) -> &mut Tab {
@@ -237,6 +275,10 @@ impl Files {
             };
             self.jobs.remove(index);
             let direction = self.directions.remove(index);
+            for (archive, to, was_wrong) in finished.locked {
+                let purpose = archive_dialogs::Purpose::Unpack(to);
+                self.locked.push(PasswordDialog::new(archive, purpose, was_wrong));
+            }
             if let Some(task) = finished.undo {
                 match direction {
                     Direction::New => {
@@ -329,8 +371,80 @@ impl Files {
         }
     }
 
+    /// Shows what is in an archive.
+    fn look_into(&mut self, archive: PathBuf, password: Option<Password>) {
+        match ArchiveView::open(archive, password, self.waker.clone()) {
+            Ok(view) => self.archive_dialog = Some(ArchiveDialog::View(view)),
+            Err(error) => self.report(Err(format!("The archive cannot be read: {error}"))),
+        }
+    }
+
+    fn unpack(&mut self, archives: Vec<PathBuf>, to: PathBuf, password: Option<Password>) {
+        self.start(Task::Unpack { archives, to, password }, Direction::New);
+    }
+
+    /// Asks for a folder in a window of its own and unpacks archives there.
+    fn unpack_elsewhere(&mut self, archives: Vec<PathBuf>, password: Option<Password>) {
+        let start = self.tab().location.folder().map(Path::to_owned).unwrap_or_default();
+        let (sender, folder) = channel();
+        let waker = self.waker.clone();
+        let asking = thread::Builder::new().name("folder".to_owned()).spawn(move || {
+            let answer = ask_for_folder("Extract To", "Extract", &start);
+            // Another question may have taken the place of this one.
+            if sender.send(answer).is_ok() {
+                waker.wake();
+            }
+        });
+        match asking {
+            Ok(_) => {
+                self.elsewhere = Some(Elsewhere {
+                    archives,
+                    password,
+                    folder,
+                });
+            }
+            Err(error) => self.report(Err(format!("The folder window cannot open: {error}"))),
+        }
+    }
+
+    fn follow_elsewhere(&mut self) {
+        let Some(answer) = self
+            .elsewhere
+            .as_ref()
+            .and_then(|waiting| waiting.folder.try_recv().ok())
+        else {
+            return;
+        };
+        let waiting = self.elsewhere.take();
+        match (answer, waiting) {
+            (Ok(Some(to)), Some(waiting)) => self.unpack(waiting.archives, to, waiting.password),
+            (Err(error), _) => self.report(Err(format!("The folder window failed: {error}"))),
+            _ => {}
+        }
+    }
+
+    fn compress_selected(&mut self) {
+        let files = self.tab().selected_paths();
+        let folder = self.tab().location.folder().map(Path::to_owned);
+        if let Some(folder) = folder.filter(|_| !files.is_empty()) {
+            self.archive_dialog = Some(ArchiveDialog::Compress(CompressDialog::new(files, folder)));
+        }
+    }
+
+    fn pick_document(&mut self) {
+        let templates = templates::all();
+        let labels = templates.iter().map(|template| template.label.clone()).collect();
+        self.picking = Some((templates, Chooser::new("New Document", labels, None)));
+    }
+
     /// Opens files with the usual programs, or asks for one if there is none.
     fn open_files(&mut self, files: Vec<PathBuf>) {
+        if let [only] = &files[..]
+            && Format::of(only).is_some()
+        {
+            self.look_into(only.clone(), None);
+            return;
+        }
         let file_apps = FileApps::load();
         let mut groups: Vec<(App, Vec<PathBuf>)> = Vec::new();
         let mut unknown = Vec::new();
@@ -469,6 +583,18 @@ impl Files {
             Action::NewFolder => {
                 let folder = self.tab().location.folder().map(ToOwned::to_owned);
                 self.naming = folder.map(NameDialog::new_folder);
+            }
+            Action::NewDocument => self.pick_document(),
+            Action::Compress => self.compress_selected(),
+            Action::ExtractHere => {
+                let archives = self.tab().selected_paths();
+                if let Some(folder) = self.tab().location.folder().map(Path::to_owned) {
+                    self.unpack(archives, folder, None);
+                }
+            }
+            Action::ExtractTo => {
+                let archives = self.tab().selected_paths();
+                self.unpack_elsewhere(archives, None);
             }
             Action::Rename => {
                 let tab = self.tab();
@@ -690,6 +816,7 @@ impl Files {
                     MenuItem::new("New Window", "Ctrl+N", Action::NewWindow),
                     MenuItem::new("New Tab", "Ctrl+T", Action::NewTab),
                     MenuItem::new("New Folder…", "Ctrl+Shift+N", Action::NewFolder).enabled_if(!is_trash),
+                    MenuItem::new("New Document…", "", Action::NewDocument).enabled_if(!is_trash),
                     MenuItem::Line,
                     MenuItem::new("Undo", "Ctrl+Z", Action::Undo).enabled_if(!self.undo.is_empty()),
                     MenuItem::new("Redo", "Ctrl+Shift+Z", Action::Redo).enabled_if(!self.redo.is_empty()),
@@ -704,6 +831,7 @@ impl Files {
             MenuKind::Folder if is_trash => vec![empty_trash],
             MenuKind::Folder => vec![
                 MenuItem::new("New Folder…", "Ctrl+Shift+N", Action::NewFolder),
+                MenuItem::new("New Document…", "", Action::NewDocument),
                 MenuItem::new("Open in Terminal", "", Action::OpenTerminal),
                 MenuItem::Line,
                 MenuItem::new("Paste", "Ctrl+V", Action::Paste),
@@ -721,12 +849,20 @@ impl Files {
             MenuKind::File => {
                 let selection = tab.selection();
                 let has_folder = selection.iter().any(|entry| entry.is_folder());
+                let is_archive = |entry: &&Entry| !entry.is_folder() && Format::of(&entry.path).is_some();
+                let are_archives = selection.iter().all(is_archive);
                 let mut items = vec![MenuItem::new("Open", "Enter", Action::Open)];
                 items.push(if has_folder {
                     MenuItem::new("Open in New Tab", "Ctrl+Enter", Action::OpenInTab)
                 } else {
                     MenuItem::new("Open With…", "", Action::OpenWith)
                 });
+                items.push(MenuItem::Line);
+                if are_archives {
+                    items.push(MenuItem::new("Extract Here", "", Action::ExtractHere));
+                    items.push(MenuItem::new("Extract To…", "", Action::ExtractTo));
+                }
+                items.push(MenuItem::new("Compress…", "", Action::Compress));
                 items.extend([
                     MenuItem::Line,
                     MenuItem::new("Cut", "Ctrl+X", Action::Cut),
@@ -769,6 +905,7 @@ impl Files {
         };
         let (result, undo) = match purpose {
             Purpose::NewFolder => (fs::create_dir(&path), Task::Trash(vec![path.clone()])),
+            Purpose::NewDocument(template) => (template.create(&path), Task::Trash(vec![path.clone()])),
             Purpose::Rename(old) => (
                 files::rename_new(&old, &path),
                 Task::MoveBack(vec![(path.clone(), old)]),
@@ -782,6 +919,88 @@ impl Files {
                 self.tab().reload();
             }
             Err(error) => self.report(Err(format!("This name cannot be used: {}.", files::reason(&error)))),
+        }
+    }
+
+    /// Lets the user pick the kind of a new document and then its name.
+    fn show_picking(&mut self, ui: &mut Ui, style: &Style) {
+        let Some((templates, chooser)) = &mut self.picking else {
+            return;
+        };
+        let Some(event) = chooser.show(ui, style) else {
+            return;
+        };
+        let template = match event {
+            ChooserEvent::Chosen(index) => Some(templates.swap_remove(index)),
+            ChooserEvent::Cancelled => None,
+        };
+        self.picking = None;
+        ui.focus(Id::new("files"));
+        ui.refresh();
+        let folder = self.tab().location.folder().map(Path::to_owned);
+        if let (Some(template), Some(folder)) = (template, folder) {
+            self.naming = Some(NameDialog::new_document(folder, template));
+        }
+    }
+
+    fn show_archive_dialog(&mut self, ui: &mut Ui, style: &Style) {
+        if self.archive_dialog.is_none() {
+            self.archive_dialog = self.locked.pop().map(ArchiveDialog::Password);
+        }
+        let is_done = match &mut self.archive_dialog {
+            None => return,
+            Some(ArchiveDialog::Compress(dialog)) => {
+                let event = dialog.show(ui, style);
+                let is_done = event.is_some();
+                if let Some(CompressEvent::Chosen(recipe)) = event {
+                    self.start(Task::Pack(recipe), Direction::New);
+                }
+                is_done
+            }
+            Some(ArchiveDialog::Password(dialog)) => match dialog.show(ui, style) {
+                Some(PasswordEvent::Given(password)) => {
+                    let (archive, purpose) = (dialog.archive.clone(), dialog.purpose.clone());
+                    match purpose {
+                        archive_dialogs::Purpose::Look => {
+                            self.look_into(archive, Some(password));
+                            ui.refresh();
+                            false
+                        }
+                        archive_dialogs::Purpose::Unpack(to) => {
+                            self.unpack(vec![archive], to, Some(password));
+                            true
+                        }
+                    }
+                }
+                Some(PasswordEvent::Cancelled) => true,
+                None => false,
+            },
+            Some(ArchiveDialog::View(view)) => {
+                let Some(event) = view.show(ui, style) else {
+                    return;
+                };
+                let (archive, password) = (view.archive.clone(), view.password.clone());
+                match event {
+                    ArchiveEvent::Closed => {}
+                    ArchiveEvent::Locked => {
+                        let purpose = archive_dialogs::Purpose::Look;
+                        self.locked
+                            .push(PasswordDialog::new(archive, purpose, password.is_some()));
+                    }
+                    ArchiveEvent::UnpackElsewhere => self.unpack_elsewhere(vec![archive], password),
+                    ArchiveEvent::UnpackHere => {
+                        if let Some(to) = archive.parent().map(Path::to_owned) {
+                            self.unpack(vec![archive], to, password);
+                        }
+                    }
+                }
+                true
+            }
+        };
+        if is_done {
+            self.archive_dialog = None;
+            ui.focus(Id::new("files"));
+            ui.refresh();
         }
     }
 
@@ -832,7 +1051,7 @@ impl Files {
             ),
             Asking::Close => (
                 "Stop the Work?",
-                "Files are still being copied or moved. Closing stops this.".to_owned(),
+                "Work on files is not done yet. Closing stops it.".to_owned(),
                 vec![cancel, ("Stop", ButtonKind::Destructive, Reply::Yes)],
             ),
             Asking::Problem(problem) => (
@@ -894,6 +1113,7 @@ impl Window for Files {
         self.follow_jobs();
         self.thumbnails.update();
         self.follow_drives();
+        self.follow_elsewhere();
         if self.watch.take_change() {
             self.places = places(self.drives.all());
             self.tab().reload();
@@ -901,13 +1121,16 @@ impl Window for Files {
         for tab in &mut self.tabs {
             tab.update(self.order, self.shows_hidden);
         }
-        let is_covered =
-            self.menu.is_open() || self.naming.is_some() || self.opening.is_some() || self.asking.is_some();
+        let has_archive_dialog = self.archive_dialog.is_some() || !self.locked.is_empty();
+        let has_dialog = self.naming.is_some() || self.picking.is_some() || self.opening.is_some();
+        let is_covered = self.menu.is_open() || has_dialog || has_archive_dialog || self.asking.is_some();
         ui.covered(is_covered, |ui| self.content(ui, &style));
         self.show_menu(ui, &style);
         let is_asking = self.asking.is_some();
         ui.covered(is_asking, |ui| {
+            self.show_picking(ui, &style);
             self.show_naming(ui, &style);
+            self.show_archive_dialog(ui, &style);
             self.show_opening(ui, &style);
         });
         self.ask(ui, &style);

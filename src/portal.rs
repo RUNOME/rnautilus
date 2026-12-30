@@ -1,12 +1,11 @@
 //! Lets other programs ask for files through the desktop portal.
 
 use std::{
-    env,
     ffi::OsString,
-    io::{self, Read, Write},
+    io,
     os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::ChildStdin,
     sync::{Mutex, PoisonError},
     thread,
 };
@@ -16,10 +15,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info};
 use zbus::{ObjectServer, OwnedObjectPath, Type, as_variant::optional, connection, fdo};
 
-use crate::{
-    CHOOSER_OPTION,
-    chooser::{Choice, ChooserAnswer, ChooserRequest, FileFilter, Purpose},
-};
+use crate::chooser::{Choice, ChooserRequest, FileFilter, Purpose, read_answer, start_window};
 
 const NAME: &str = "org.freedesktop.impl.portal.desktop.rnautilus";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -149,36 +145,6 @@ impl RequestObject {
     fn close(&self) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
-}
-
-fn start_window(request: &ChooserRequest) -> io::Result<(Child, ChildStdin)> {
-    let mut child = Command::new(env::current_exe()?)
-        .arg(CHOOSER_OPTION)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let input = child.stdin.take();
-    let mut input = input.ok_or_else(|| io::Error::other("the window has no input"))?;
-    let mut line = serde_json::to_vec(request)?;
-    line.push(b'\n');
-    input.write_all(&line)?;
-    Ok((child, input))
-}
-
-/// Waits for the window to close and returns what the user chose, if anything.
-fn read_answer(mut child: Child) -> io::Result<Option<ChooserAnswer>> {
-    let mut text = String::new();
-    if let Some(mut output) = child.stdout.take() {
-        output.read_to_string(&mut text)?;
-    }
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(io::Error::other(format!("the window ended with {status}")));
-    }
-    if text.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(serde_json::from_str(&text)?))
 }
 
 struct FileChooser;

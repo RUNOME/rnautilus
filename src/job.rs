@@ -14,6 +14,7 @@ use std::{
 use rtk::window::Waker;
 
 use crate::{
+    archive::{self, Failure, Password, Recipe},
     files::{self, Watcher},
     trash::{self, TrashItem},
 };
@@ -44,6 +45,13 @@ pub enum Task {
     Purge(Vec<TrashItem>),
     /// Moves files from the first place of each pair to the second.
     MoveBack(Vec<(PathBuf, PathBuf)>),
+    Pack(Recipe),
+    /// Takes everything out of archives.
+    Unpack {
+        archives: Vec<PathBuf>,
+        to: PathBuf,
+        password: Option<Password>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -61,6 +69,8 @@ pub struct Finished {
     pub undo: Option<Task>,
     /// Files at their new place.
     pub created: Vec<PathBuf>,
+    /// Archives that need a password, with their target and whether the one they got was wrong.
+    pub locked: Vec<(PathBuf, PathBuf, bool)>,
 }
 
 #[derive(Default)]
@@ -96,6 +106,10 @@ impl Watcher for Worker {
         self.waker.wake();
         !self.shared.is_stopped()
     }
+
+    fn expect(&mut self, total: u64) {
+        self.shared.progress().total_bytes += total;
+    }
 }
 
 impl Task {
@@ -106,6 +120,8 @@ impl Task {
             Task::Trash(_) => "Moving files to the trash",
             Task::Delete(_) | Task::Purge(_) => "Deleting files",
             Task::Restore(_) | Task::MoveBack(_) => "Putting files back",
+            Task::Pack(_) => "Compressing files",
+            Task::Unpack { .. } => "Extracting files",
         }
     }
 }
@@ -203,12 +219,47 @@ impl Worker {
             problems,
             undo: (!created.is_empty()).then_some(undo),
             created,
+            ..Finished::default()
+        }
+    }
+
+    fn pack(&mut self, recipe: &Recipe) -> Finished {
+        let target = std::slice::from_ref(&recipe.target);
+        let problems = self.each(target, PathBuf::as_path, |worker, _| recipe.pack(worker));
+        // A stopped archive is gone already.
+        let created: Vec<PathBuf> = target.iter().filter(|target| target.exists()).cloned().collect();
+        Finished {
+            problems,
+            undo: (!created.is_empty()).then(|| Task::Trash(created.clone())),
+            created,
+            ..Finished::default()
+        }
+    }
+
+    fn unpack(&mut self, archives: &[PathBuf], to: &Path, password: Option<&Password>) -> Finished {
+        let mut created = Vec::new();
+        let mut locked = Vec::new();
+        let problems = self.each(archives, PathBuf::as_path, |worker, archive| {
+            match archive::extract(archive, to, password, worker) {
+                Ok(path) => created.push(path),
+                Err(Failure::Locked) => locked.push((archive.clone(), to.to_owned(), password.is_some())),
+                Err(Failure::Broken(error)) => return Err(error),
+            }
+            Ok(())
+        });
+        Finished {
+            problems,
+            undo: (!created.is_empty()).then(|| Task::Trash(created.clone())),
+            created,
+            locked,
         }
     }
 
     fn run(&mut self, task: &Task) -> Finished {
         match task {
             Task::Transfer(transfer, conflict) => self.transfer(transfer, *conflict),
+            Task::Pack(recipe) => self.pack(recipe),
+            Task::Unpack { archives, to, password } => self.unpack(archives, to, password.as_ref()),
             Task::Trash(paths) => {
                 let mut items = Vec::new();
                 let problems = self.each(paths, PathBuf::as_path, |_, path| {
@@ -218,7 +269,7 @@ impl Worker {
                 Finished {
                     problems,
                     undo: (!items.is_empty()).then_some(Task::Restore(items)),
-                    created: Vec::new(),
+                    ..Finished::default()
                 }
             }
             Task::Delete(paths) => Finished {
@@ -243,6 +294,7 @@ impl Worker {
                     problems,
                     undo: (!created.is_empty()).then(|| Task::Trash(created.clone())),
                     created,
+                    ..Finished::default()
                 }
             }
             Task::MoveBack(pairs) => {
@@ -262,6 +314,7 @@ impl Worker {
                     problems,
                     undo: (!moved.is_empty()).then_some(Task::MoveBack(moved)),
                     created,
+                    ..Finished::default()
                 }
             }
         }

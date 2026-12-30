@@ -19,6 +19,9 @@ const PART_BYTES: u64 = 16 * 1024 * 1024;
 pub trait Watcher {
     /// Hears about copied bytes and returns whether the work goes on.
     fn copied(&mut self, bytes: u64) -> bool;
+
+    /// Hears how many bytes there will be, once that is known.
+    fn expect(&mut self, _total: u64) {}
 }
 
 fn stopped() -> io::Error {

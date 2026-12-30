@@ -3,15 +3,17 @@
 mod window;
 
 use std::{
-    io::{self, BufRead, BufReader, Read},
-    path::PathBuf,
+    env,
+    io::{self, BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
 };
 
-use rtk::{Size, window::WindowOptions};
+use rtk::{Size, uri::path_from_uri, window::WindowOptions};
 use serde::{Deserialize, Serialize};
 
 pub use crate::filter::FileFilter;
-use crate::{APP_ID, chooser::window::ChooserWindow};
+use crate::{APP_ID, CHOOSER_OPTION, chooser::window::ChooserWindow};
 
 /// What the program wants to do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +79,57 @@ impl Choice {
         };
         other.clone_into(&mut self.selected);
     }
+}
+
+/// Opens the window in a process of its own.
+pub fn start_window(request: &ChooserRequest) -> io::Result<(Child, ChildStdin)> {
+    let mut child = Command::new(env::current_exe()?)
+        .arg(CHOOSER_OPTION)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let input = child.stdin.take();
+    let mut input = input.ok_or_else(|| io::Error::other("the window has no input"))?;
+    let mut line = serde_json::to_vec(request)?;
+    line.push(b'\n');
+    input.write_all(&line)?;
+    Ok((child, input))
+}
+
+/// Waits for the window to close and returns what the user chose, if anything.
+pub fn read_answer(mut child: Child) -> io::Result<Option<ChooserAnswer>> {
+    let mut text = String::new();
+    if let Some(mut output) = child.stdout.take() {
+        output.read_to_string(&mut text)?;
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("the window ended with {status}")));
+    }
+    if text.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_str(&text)?))
+}
+
+/// Asks for a folder and waits for the answer, which is nothing if the user changed their mind.
+pub fn ask_for_folder(title: &str, accept_label: &str, start: &Path) -> io::Result<Option<PathBuf>> {
+    let request = ChooserRequest {
+        title: title.to_owned(),
+        accept_label: accept_label.to_owned(),
+        purpose: Purpose::OpenFolders,
+        takes_many: false,
+        folder: Some(start.to_owned()),
+        name: String::new(),
+        filters: Vec::new(),
+        filter: 0,
+        choices: Vec::new(),
+    };
+    // The window closes when its input does.
+    let (child, _input) = start_window(&request)?;
+    let answer = read_answer(child)?;
+    let uri = answer.and_then(|answer| answer.uris.into_iter().next());
+    Ok(uri.as_deref().and_then(path_from_uri))
 }
 
 /// Reads the request from the input, shows the window and writes the answer to the output.

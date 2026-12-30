@@ -37,7 +37,7 @@ pub struct OpenWith {
 /// What the user decided.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenWithEvent {
-    Chosen { app: App, is_always: bool },
+    Chosen { app: Box<App>, is_always: bool },
     Cancelled,
 }
 
@@ -137,7 +137,7 @@ impl OpenWith {
         let is_accepted = accept.is_clicked || is_picked || event == Some(FieldEvent::Submitted);
         let app = found.contains(&self.chosen).then(|| self.apps[self.chosen].clone());
         app.filter(|_| is_accepted).map(|app| OpenWithEvent::Chosen {
-            app,
+            app: Box::new(app),
             is_always: self.is_always,
         })
     }
