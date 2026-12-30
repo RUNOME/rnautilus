@@ -390,6 +390,8 @@ pub fn show(
         let title = match (&tab.location, has_search) {
             (_, true) => "Nothing found",
             (Location::Trash, false) => "The trash is empty",
+            (Location::Recent, false) => "No recent files",
+            (Location::Starred, false) => "No starred files",
             (Location::Folder(_), false) => "This folder is empty",
         };
         message(ui, style, area, title, "");
@@ -466,7 +468,7 @@ pub fn show(
                 event = drop_on(ui, style, &folder, cell).or(event);
             }
         }
-        if tab.takes_drops && !has_search {
+        if tab.takes_drops && !has_search && tab.location.takes_files() {
             event = event.or(drop_on(ui, style, &tab.location, area));
         }
         event.or(follow_band(ui, style, tab, grid, content, area))

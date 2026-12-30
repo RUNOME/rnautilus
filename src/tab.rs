@@ -97,7 +97,7 @@ impl Tab {
         // Going up leaves the folder selected that the user comes from.
         let from = self.location.folder().map(Path::to_owned);
         let is_above = from.as_deref().and_then(Path::parent) == location.folder();
-        let origin = from.filter(|_| is_above && location != Location::Trash);
+        let origin = from.filter(|_| is_above && location.folder().is_some());
         self.location = location;
         self.search = None;
         self.all.clear();
@@ -181,7 +181,10 @@ impl Tab {
 
     /// Puts the files in order and leaves the hidden ones out.
     pub fn arrange(&mut self, order: Order, shows_hidden: bool) {
-        order.sort(&mut self.all);
+        // The files used last stay in that order.
+        if self.location != Location::Recent {
+            order.sort(&mut self.all);
+        }
         let is_shown = |entry: &&Entry| (shows_hidden || !entry.is_hidden) && self.shown.contains(entry);
         self.entries = self.all.iter().filter(is_shown).cloned().collect();
         let paths: HashSet<&PathBuf> = self.entries.iter().map(|entry| &entry.path).collect();

@@ -18,6 +18,7 @@ use rtk::window::Waker;
 use rustix::fs::inotify::{self, CreateFlags, Reader, WatchFlags};
 
 use crate::{
+    collections,
     entry::{Entry, read_folder},
     files::reason,
     places::Location,
@@ -64,6 +65,15 @@ fn trashed_entries() -> Vec<Entry> {
         .collect()
 }
 
+/// Reads the files of a list that still exist and have a name with some text.
+fn known_entries(files: Vec<PathBuf>, text: &str) -> Vec<Entry> {
+    let entries = files.into_iter().filter_map(|file| Entry::read(file).ok());
+    entries
+        .filter(|entry| entry.name.to_lowercase().contains(text))
+        .take(MAX_HITS)
+        .collect()
+}
+
 /// Looks for a name in a folder and everything below it.
 fn search_folder(folder: &Path, text: &str, is_wanted: &dyn Fn() -> bool, hits: &mut Vec<Entry>) {
     let Ok(entries) = read_folder(folder) else {
@@ -95,6 +105,12 @@ fn load(wanted: &Wanted, is_wanted: &dyn Fn() -> bool) -> Result<Vec<Entry>, Str
             entries.retain(|entry| entry.name.to_lowercase().contains(&text));
             Ok(entries)
         }
+        Location::Recent => collections::recent()
+            .map(|files| known_entries(files, &text))
+            .map_err(|error| reason(&error)),
+        Location::Starred => collections::starred()
+            .map(|files| known_entries(files, &text))
+            .map_err(|error| reason(&error)),
         Location::Folder(folder) if text.is_empty() => read_folder(folder).map_err(|error| reason(&error)),
         Location::Folder(folder) => {
             let mut hits = Vec::new();

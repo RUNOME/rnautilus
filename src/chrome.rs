@@ -62,7 +62,7 @@ pub fn sidebar(
             let eject = Rect::new(row.right() - PLACE_HEIGHT, row.y, PLACE_HEIGHT, PLACE_HEIGHT).inset(PADDING / 2.0);
             let ejecting = mounted.map(|_| ui.sense(Id::new(("eject", index)), eject));
             let response = ui.sense(Id::new(("place", index)), row);
-            let kinds: &[DropKind] = if place.location.is_some() {
+            let kinds: &[DropKind] = if place.location.as_ref().is_some_and(Location::takes_files) {
                 &[DropKind::Files]
             } else {
                 &[]

@@ -84,7 +84,7 @@ pub struct ChooserWindow {
 /// Lists the folders to start from, without what cannot be used for a file.
 fn usable_places(drives: &DriveList) -> Vec<Place> {
     let mut places = places(drives.all());
-    places.retain(|place| place.location != Some(Location::Trash));
+    places.retain(|place| !matches!(place.location, Some(Location::Trash | Location::Starred)));
     for place in places.iter_mut().filter(|place| place.location.is_some()) {
         // Removing a disk belongs in the file manager.
         place.drive = None;

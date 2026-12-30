@@ -24,6 +24,7 @@ use crate::{
     archive_dialogs::{self, ArchiveEvent, ArchiveView, CompressDialog, CompressEvent, PasswordDialog, PasswordEvent},
     chooser::ask_for_folder,
     chrome::{self, PlaceEvent},
+    collections,
     drives::DriveList,
     entry::{Entry, Order, SortBy, permissions_text, size_text},
     files,
@@ -77,6 +78,8 @@ enum Action {
     Paste,
     SelectAll,
     Trash,
+    Star(bool),
+    ShowInFolder,
     Delete,
     Restore,
     EmptyTrash,
@@ -178,6 +181,8 @@ pub struct Files {
     view: ViewKind,
     order: Order,
     shows_hidden: bool,
+    /// The files with a star.
+    starred: Vec<PathBuf>,
     menu: Menu<MenuKind>,
     search: TextField,
     naming: Option<NameDialog>,
@@ -194,6 +199,11 @@ pub struct Files {
     undo: Vec<Task>,
     redo: Vec<Task>,
     is_closing: bool,
+}
+
+/// Returns the folder to watch for changes of a list.
+fn list_folder(list: Option<PathBuf>) -> Option<PathBuf> {
+    list?.parent().map(Path::to_owned)
 }
 
 fn count_text(count: usize) -> String {
@@ -223,6 +233,10 @@ impl Files {
             waker,
             view: ViewKind::default(),
             order: Order::default(),
+            starred: collections::starred().unwrap_or_else(|error| {
+                tracing::warn!(%error, "The files with a star are not known");
+                Vec::new()
+            }),
             shows_hidden: false,
             menu: Menu::default(),
             search: TextField::default(),
@@ -323,6 +337,7 @@ impl Files {
                 return;
             }
             Location::Folder(folder) => folder,
+            Location::Recent | Location::Starred => return,
         };
         // A folder that was let go over itself stays where it is.
         dropped.files.retain(|file| *file != folder);
@@ -342,6 +357,19 @@ impl Files {
         match transfer.conflicts() {
             0 => self.start(Task::Transfer(transfer, Conflict::KeepBoth), Direction::New),
             count => self.asking = Some(Asking::Conflict(transfer, count)),
+        }
+    }
+
+    /// Gives the selected files a star or takes it away.
+    fn star_selected(&mut self, has_star: bool) {
+        let files = self.tab().selected_paths();
+        let result = collections::set_starred(&files, has_star).and_then(|()| collections::starred());
+        match result {
+            Ok(starred) => self.starred = starred,
+            Err(error) => self.report(Err(format!("The star cannot be saved: {error}"))),
+        }
+        if self.tab().location == Location::Starred {
+            self.tab().reload();
         }
     }
 
@@ -461,6 +489,9 @@ impl Files {
         }
         for (app, files) in groups {
             self.report(launch::open_with(&app, &files));
+            if let Err(error) = collections::add_recent(&files) {
+                tracing::warn!(%error, "The files do not appear in the list of recent files");
+            }
         }
         self.opening = OpenWith::new(unknown, &file_apps);
     }
@@ -605,6 +636,14 @@ impl Files {
             Action::Copy => self.copy(ui, false),
             Action::Paste => ui.request(Request::PasteFiles),
             Action::SelectAll => self.tab().select_all(),
+            Action::Star(has_star) => self.star_selected(has_star),
+            Action::ShowInFolder => {
+                let path = self.tab().only_selected().map(|entry| entry.path.clone());
+                if let Some((path, folder)) = path.and_then(|path| Some((path.clone(), path.parent()?.to_owned()))) {
+                    self.tab().go_to(Location::Folder(folder));
+                    self.tab().select_new(&[path]);
+                }
+            }
             Action::Trash => self.delete_selected(false),
             Action::Delete => self.delete_selected(true),
             Action::Restore => {
@@ -799,6 +838,7 @@ impl Files {
     fn menu_items(&self, kind: MenuKind) -> Vec<MenuItem<Action>> {
         let tab = &self.tabs[self.selected];
         let is_trash = tab.location == Location::Trash;
+        let is_folder = tab.location.folder().is_some();
         let hidden = if self.shows_hidden {
             "Hide Hidden Files"
         } else {
@@ -815,8 +855,8 @@ impl Files {
                 let mut items = vec![
                     MenuItem::new("New Window", "Ctrl+N", Action::NewWindow),
                     MenuItem::new("New Tab", "Ctrl+T", Action::NewTab),
-                    MenuItem::new("New Folder…", "Ctrl+Shift+N", Action::NewFolder).enabled_if(!is_trash),
-                    MenuItem::new("New Document…", "", Action::NewDocument).enabled_if(!is_trash),
+                    MenuItem::new("New Folder…", "Ctrl+Shift+N", Action::NewFolder).enabled_if(is_folder),
+                    MenuItem::new("New Document…", "", Action::NewDocument).enabled_if(is_folder),
                     MenuItem::Line,
                     MenuItem::new("Undo", "Ctrl+Z", Action::Undo).enabled_if(!self.undo.is_empty()),
                     MenuItem::new("Redo", "Ctrl+Shift+Z", Action::Redo).enabled_if(!self.redo.is_empty()),
@@ -829,6 +869,7 @@ impl Files {
                 items
             }
             MenuKind::Folder if is_trash => vec![empty_trash],
+            MenuKind::Folder if !is_folder => vec![MenuItem::new("Select All", "Ctrl+A", Action::SelectAll)],
             MenuKind::Folder => vec![
                 MenuItem::new("New Folder…", "Ctrl+Shift+N", Action::NewFolder),
                 MenuItem::new("New Document…", "", Action::NewDocument),
@@ -851,24 +892,35 @@ impl Files {
                 let has_folder = selection.iter().any(|entry| entry.is_folder());
                 let is_archive = |entry: &&Entry| !entry.is_folder() && Format::of(&entry.path).is_some();
                 let are_archives = selection.iter().all(is_archive);
+                let star = if selection.iter().all(|entry| self.starred.contains(&entry.path)) {
+                    MenuItem::new("Unstar", "", Action::Star(false))
+                } else {
+                    MenuItem::new("Star", "", Action::Star(true))
+                };
                 let mut items = vec![MenuItem::new("Open", "Enter", Action::Open)];
                 items.push(if has_folder {
                     MenuItem::new("Open in New Tab", "Ctrl+Enter", Action::OpenInTab)
                 } else {
                     MenuItem::new("Open With…", "", Action::OpenWith)
                 });
+                if !is_folder && selection.len() == 1 {
+                    items.push(MenuItem::new("Show in Folder", "", Action::ShowInFolder));
+                }
                 items.push(MenuItem::Line);
-                if are_archives {
+                if are_archives && is_folder {
                     items.push(MenuItem::new("Extract Here", "", Action::ExtractHere));
                     items.push(MenuItem::new("Extract To…", "", Action::ExtractTo));
                 }
-                items.push(MenuItem::new("Compress…", "", Action::Compress));
+                if is_folder {
+                    items.push(MenuItem::new("Compress…", "", Action::Compress));
+                }
                 items.extend([
                     MenuItem::Line,
                     MenuItem::new("Cut", "Ctrl+X", Action::Cut),
                     MenuItem::new("Copy", "Ctrl+C", Action::Copy),
                     MenuItem::Line,
                     MenuItem::new("Rename…", "F2", Action::Rename).enabled_if(selection.len() == 1),
+                    star,
                     MenuItem::new("Move to Trash", "Delete", Action::Trash),
                     MenuItem::new("Delete Permanently…", "Shift+Delete", Action::Delete),
                     MenuItem::Line,
@@ -1137,6 +1189,8 @@ impl Window for Files {
         let folder = match &self.tab().location {
             Location::Folder(folder) => Some(folder.clone()),
             Location::Trash => trash::watched_folder(),
+            Location::Recent => list_folder(collections::recent_list()),
+            Location::Starred => list_folder(collections::starred_list()),
         };
         self.watch.watch(folder);
     }

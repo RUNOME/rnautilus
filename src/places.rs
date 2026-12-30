@@ -46,6 +46,9 @@ const USER_FOLDERS: [(&str, &str); 6] = [
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Location {
     Folder(PathBuf),
+    /// The files that were used last.
+    Recent,
+    Starred,
     Trash,
 }
 
@@ -53,6 +56,8 @@ impl Location {
     pub fn name(&self) -> String {
         match self {
             Location::Trash => "Trash".to_owned(),
+            Location::Recent => "Recent".to_owned(),
+            Location::Starred => "Starred".to_owned(),
             Location::Folder(path) if Some(path) == env::home_dir().as_ref() => "Home".to_owned(),
             Location::Folder(path) => {
                 let name = path.file_name();
@@ -64,8 +69,13 @@ impl Location {
     pub fn folder(&self) -> Option<&Path> {
         match self {
             Location::Folder(path) => Some(path),
-            Location::Trash => None,
+            Location::Recent | Location::Starred | Location::Trash => None,
         }
+    }
+
+    /// Returns whether files can be put here.
+    pub fn takes_files(&self) -> bool {
+        matches!(self, Location::Folder(_) | Location::Trash)
     }
 }
 
@@ -172,6 +182,12 @@ pub fn places(drives: &[Drive]) -> Vec<Place> {
             "user-home-symbolic",
             Location::Folder(home.clone()),
         ));
+        places.push(place(
+            "Recent".to_owned(),
+            "document-open-recent-symbolic",
+            Location::Recent,
+        ));
+        places.push(place("Starred".to_owned(), "starred-symbolic", Location::Starred));
         for (key, symbol) in USER_FOLDERS {
             if let Some(path) = user_folder(&text, key, &home) {
                 let location = Location::Folder(path);

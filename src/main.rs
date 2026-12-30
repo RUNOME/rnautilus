@@ -5,6 +5,7 @@ mod archive;
 mod archive_dialogs;
 mod chooser;
 mod chrome;
+mod collections;
 mod dialog;
 mod drives;
 mod entry;
@@ -44,6 +45,12 @@ fn location_from(argument: OsString) -> Location {
     let text = argument.to_string_lossy();
     if text.starts_with("trash:") {
         return Location::Trash;
+    }
+    if text.starts_with("recent:") {
+        return Location::Recent;
+    }
+    if text.starts_with("starred:") {
+        return Location::Starred;
     }
     let path = path_from_uri(&text).unwrap_or_else(|| PathBuf::from(&argument));
     Location::Folder(path::absolute(&path).unwrap_or(path))
