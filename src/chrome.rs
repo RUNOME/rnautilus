@@ -5,6 +5,7 @@ use std::path::Path;
 use rlibadwaita::widgets::{FieldEvent, HeaderBar, ScrollArea, Style, TextField, symbol_button};
 use rtk::{
     Align, Color, Rect, Size,
+    reader::PartKind,
     window::{Copied, CopiedFiles, DropKind, Id, Ui},
 };
 use runome_settings_daemon::client::drives::Drive;
@@ -61,7 +62,14 @@ pub fn sidebar(
             // The button lies on the row, so it takes the pointer first.
             let eject = Rect::new(row.right() - PLACE_HEIGHT, row.y, PLACE_HEIGHT, PLACE_HEIGHT).inset(PADDING / 2.0);
             let ejecting = mounted.map(|_| ui.sense(Id::new(("eject", index)), eject));
-            let response = ui.sense(Id::new(("place", index)), row);
+            let id = Id::new(("place", index));
+            let response = ui.sense(id, row);
+            let is_current = place.location.as_ref() == Some(current);
+            ui.describe(id, row, PartKind::ListItem(is_current), &place.name);
+            if mounted.is_some() {
+                let name = format!("Eject {}", place.name);
+                ui.describe(Id::new(("eject", index)), eject, PartKind::Button, &name);
+            }
             let kinds: &[DropKind] = if place.location.as_ref().is_some_and(Location::takes_files) {
                 &[DropKind::Files]
             } else {
@@ -156,7 +164,9 @@ fn path_bar(ui: &mut Ui, style: &Style, area: Rect, location: &Location) -> Opti
         let mut text = style.bold().align(Align::Center);
         if !is_last {
             text.color = style.palette.dim_text;
-            let response = ui.sense(Id::new(("path", index)), place);
+            let id = Id::new(("path", index));
+            let response = ui.sense(id, place);
+            ui.describe(id, place, PartKind::Button, name);
             let color = style.control_color(response, Color::TRANSPARENT);
             ui.canvas.fill_rounded(place, RADIUS, color);
             if response.is_clicked {

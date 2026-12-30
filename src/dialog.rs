@@ -1,6 +1,10 @@
 //! The frame of dialogs that lie over the window.
 
-use rtk::{Align, Color, Rect, Size, window::Ui};
+use rtk::{
+    Align, Color, Rect, Size,
+    reader::PartKind,
+    window::{Id, Ui},
+};
 
 use rlibadwaita::widgets::Style;
 
@@ -20,6 +24,7 @@ pub fn frame(ui: &mut Ui, style: &Style, title: &str, size: Size) -> Rect {
         size.height.min(area.height - GAP * 2.0),
     );
     let rect = Rect::centered_at(area.center(), size);
+    ui.describe(Id::new(("dialog", title)), rect, PartKind::Dialog, title);
     ui.canvas.fill_rounded(rect, RADIUS, style.palette.popover);
     ui.canvas
         .stroke_rounded(rect, RADIUS, 1.0, style.palette.popover_border);

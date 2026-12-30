@@ -7,6 +7,7 @@ use rtk::{
     Rect, Size,
     apps::App,
     file_apps::FileApps,
+    reader::PartKind,
     window::{CursorIcon, Id, Keysym, Modifiers, Ui},
 };
 
@@ -107,6 +108,7 @@ impl OpenWith {
         let (always, _) = always.split_top(CONTROL_HEIGHT);
         ui.text
             .draw(ui.canvas, "Always use for this kind of file", always, style.text());
+        ui.name_next("Always use for this kind of file");
         if switch(ui, style, Id::new("open-with-always"), always, self.is_always) {
             self.is_always = !self.is_always;
             // Enter opens the files again and does not turn the switch back.
@@ -169,7 +171,12 @@ impl OpenWith {
                 if place.bottom() < area.y || place.y > area.bottom() {
                     continue;
                 }
-                let response = ui.sense(Id::new(("open-with", *index)), place);
+                let id = Id::new(("open-with", *index));
+                let response = ui.sense(id, place);
+                ui.describe(id, place, PartKind::Choice(index == chosen), &apps[*index].name);
+                if index == chosen {
+                    ui.read(id);
+                }
                 if response.is_hovered {
                     ui.set_cursor(CursorIcon::Pointer);
                 }

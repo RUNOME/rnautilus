@@ -10,6 +10,7 @@ use std::{
 use rlibadwaita::widgets::{ButtonKind, FieldEvent, ScrollArea, Style, TextField, button, switch, symbol_button};
 use rtk::{
     Align, Rect, Size,
+    reader::PartKind,
     window::{Id, Keysym, Modifiers, Ui, Waker},
 };
 
@@ -179,6 +180,7 @@ impl CompressDialog {
         }
         if self.format.can_hide_names() && !self.password.field.text().is_empty() {
             ui.text.draw(ui.canvas, "Hide the file names too", hiding, style.text());
+            ui.name_next("Hide the file names too");
             if switch(ui, style, Id::new("hide-names"), hiding, self.hides_names) {
                 self.hides_names = !self.hides_names;
             }
@@ -432,6 +434,7 @@ impl ArchiveView {
                 let (name, size) = rest.split_left(rest.width - SIZE_WIDTH);
                 let path = Path::new(&item.name).display().to_string();
                 ui.text.draw(ui.canvas, path.trim_end_matches('/'), name, style.text());
+                ui.describe_text(row, PartKind::Text, &path);
                 if let Some(bytes) = item.size_bytes.filter(|_| !item.is_folder) {
                     let end = style.small().align(Align::End);
                     ui.text.draw(ui.canvas, &size_text(bytes), size, end);

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use rlibadwaita::widgets::{Style, Thumbnails};
 use rtk::{
     Align, Canvas, Color, Point, Rect, Size, TextStyle,
+    reader::PartKind,
     window::{Copied, CopiedFiles, Dragged, DropKind, Id, Keysym, Modifiers, Request, Ui},
 };
 
@@ -125,7 +126,9 @@ fn show_columns(ui: &mut Ui, style: &Style, area: Rect, order: Order) -> Option<
         let Some(place) = place else {
             continue;
         };
-        let response = ui.sense(Id::new(("column", label)), place);
+        let id = Id::new(("column", label));
+        let response = ui.sense(id, place);
+        ui.describe(id, place, PartKind::Button, &format!("Sort by {label}"));
         let mut text = style.small();
         if response.is_hovered || order.by == by {
             text.color = style.palette.text;
@@ -437,9 +440,17 @@ pub fn show(
         let mut event = None;
         for index in grid.touching(visible) {
             let cell = grid.cell(index).translated(content.x, content.y);
-            let response = ui.sense(Id::new(("file", index)), cell.inset(2.0));
+            let id = Id::new(("file", index));
+            let response = ui.sense(id, cell.inset(2.0));
             let modifiers = ui.input.modifiers;
-            let is_selected = tab.is_selected(&tab.entries[index]);
+            let entry = &tab.entries[index];
+            let is_selected = tab.is_selected(entry);
+            let kind = PartKind::ListItem(is_selected);
+            let detail = if entry.is_folder() { "Folder" } else { "" };
+            ui.describe_more(id, cell, kind, &entry.name, detail);
+            if tab.cursor.as_ref() == Some(&entry.path) {
+                ui.read(id);
+            }
             if response.pressed.is_some() && !response.is_double_clicked {
                 // Several selected files stay selected, since the user may want to drag them.
                 let may_drag = is_selected && modifiers == Modifiers::NONE;
