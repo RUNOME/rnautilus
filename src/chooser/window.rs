@@ -470,15 +470,12 @@ impl ChooserWindow {
         }
         let rest = self.header(ui, style, area);
         let (rest, mut decision) = self.bottom(ui, style, rest);
-        let event = view::show(
-            ui,
-            style,
-            rest,
-            &mut self.tab,
-            self.view,
-            self.order,
-            &mut self.thumbnails,
-        );
+        let look = view::Look {
+            kind: self.view,
+            order: self.order,
+            starred: &[],
+        };
+        let event = view::show(ui, style, rest, &mut self.tab, look, &mut self.thumbnails);
         match event {
             Some(ViewEvent::Open) => self.open_selected(),
             Some(ViewEvent::Sort(by)) => {

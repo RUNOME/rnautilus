@@ -28,6 +28,8 @@ const SIZE_COLUMN: f32 = 96.0;
 const TIME_COLUMN: f32 = 140.0;
 /// Narrower lists show only names.
 const MIN_COLUMNS_WIDTH: f32 = 440.0;
+/// The size of the star at the corner of a starred file.
+const STAR_ICON: f32 = 16.0;
 const LINK_ICON: f32 = 12.0;
 const LINK_MARK: f32 = 18.0;
 const HIDDEN_OPACITY: f32 = 0.55;
@@ -176,6 +178,7 @@ struct Painter<'a> {
     thumbnails: &'a mut Thumbnails,
     /// Whether files show the folder they are in, as search results do.
     base: Option<&'a Path>,
+    starred: &'a [PathBuf],
 }
 
 impl Painter<'_> {
@@ -212,6 +215,12 @@ impl Painter<'_> {
             ViewKind::Icons => self.tile(ui, entry, cell),
             ViewKind::List => self.row(ui, entry, cell),
         };
+        if self.starred.contains(&entry.path) {
+            let corner = Point::new(icon.right(), icon.y + STAR_ICON / 2.0);
+            let place = Rect::centered_at(corner, Size::new(STAR_ICON, STAR_ICON));
+            let accent = self.style.palette.accent;
+            self.style.picture(ui, "starred-symbolic", place, Some(accent));
+        }
         if entry.is_link {
             let corner = Point::new(icon.right(), icon.bottom() - LINK_MARK / 2.0);
             let mark = Rect::centered_at(corner, Size::new(LINK_MARK, LINK_MARK));
@@ -352,14 +361,21 @@ fn follow_band(ui: &mut Ui, style: &Style, tab: &mut Tab, grid: Grid, content: R
     Some(ViewEvent::FolderMenu(at))
 }
 
+/// How the files are shown.
+#[derive(Clone, Copy)]
+pub struct Look<'a> {
+    pub kind: ViewKind,
+    pub order: Order,
+    pub starred: &'a [PathBuf],
+}
+
 /// Draws the files and returns what the user wants with them.
 pub fn show(
     ui: &mut Ui,
     style: &Style,
     area: Rect,
     tab: &mut Tab,
-    kind: ViewKind,
-    order: Order,
+    look: Look,
     thumbnails: &mut Thumbnails,
 ) -> Option<ViewEvent> {
     if let Some(problem) = &tab.problem {
@@ -368,7 +384,7 @@ pub fn show(
     }
     // Search results come from many folders, which only the list can show.
     let has_search = tab.search.as_ref().is_some_and(|text| !text.is_empty());
-    let kind = if has_search { ViewKind::List } else { kind };
+    let kind = if has_search { ViewKind::List } else { look.kind };
     let mut event = None;
     let mut area = area;
     if kind == ViewKind::List {
@@ -382,7 +398,7 @@ pub fn show(
                 header.width - PADDING * 2.0,
                 header.height,
             ),
-            order,
+            look.order,
         );
         area = rest;
     }
@@ -411,6 +427,7 @@ pub fn show(
         kind,
         thumbnails,
         base: base.as_deref(),
+        starred: look.starred,
     };
     let height = grid.height() + PADDING * 2.0;
     let mut scroll = std::mem::take(&mut tab.scroll);

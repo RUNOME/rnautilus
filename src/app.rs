@@ -776,7 +776,12 @@ impl Files {
         }
         rest = chrome::job_bars(ui, style, rest, &self.jobs);
         let tab = &mut self.tabs[self.selected];
-        let event = view::show(ui, style, rest, tab, self.view, self.order, &mut self.thumbnails);
+        let look = view::Look {
+            kind: self.view,
+            order: self.order,
+            starred: &self.starred,
+        };
+        let event = view::show(ui, style, rest, tab, look, &mut self.thumbnails);
         let selection = tab.selection();
         if self.drives.is_busy() {
             chrome::status(ui, style, rest, "Waiting for the disk…");
