@@ -612,7 +612,8 @@ impl ChooserWindow {
         match event {
             Some(PlaceEvent::Go(location)) => self.tab.go_to(location),
             Some(PlaceEvent::OpenDrive(drive)) => self.drives.open(drive),
-            Some(PlaceEvent::Eject(_) | PlaceEvent::Dropped(..) | PlaceEvent::Menu(..)) | None => return,
+            Some(PlaceEvent::Eject(_) | PlaceEvent::Connect(_) | PlaceEvent::Dropped(..) | PlaceEvent::Menu(..))
+            | None => return,
         }
         ui.refresh();
     }

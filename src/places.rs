@@ -11,8 +11,8 @@ use std::{
 use runome_settings_daemon::client::drives::{DRIVE_FOLDERS, Drive, is_on};
 
 use crate::{
-    bookmarks,
-    servers::{Server, connection_name},
+    bookmarks::{self, Bookmark, Target},
+    servers::{Address, Server, connection_name},
 };
 
 /// File systems without files of the user.
@@ -120,8 +120,10 @@ impl Device {
 pub struct Place {
     pub name: String,
     pub symbol: &'static str,
-    /// What the place shows, or nothing for a disk that is not opened yet.
+    /// What the place shows, or nothing for a disk or a server that is not opened yet.
     pub location: Option<Location>,
+    /// Where a folder on another computer is.
+    pub address: Option<Address>,
     pub device: Option<Device>,
     /// Whether a line separates the place from those above.
     pub starts_section: bool,
@@ -206,12 +208,47 @@ pub fn mounted_folders() -> Vec<PathBuf> {
     }
 }
 
+/// Returns the place of a bookmark, which is known here only while its server is connected.
+fn bookmark_place(bookmark: Bookmark, servers: &[Server]) -> Place {
+    let (own_name, symbol, location, address) = match bookmark.target {
+        Target::Folder(folder) => {
+            let location = Location::Folder(folder);
+            (location.name(), "folder-symbolic", Some(location), None)
+        }
+        Target::Server(address) => {
+            let folder = servers.iter().find_map(|server| server.folder_of(&address));
+            let name = address.short_name().to_owned();
+            (
+                name,
+                "folder-remote-symbolic",
+                folder.map(Location::Folder),
+                Some(address),
+            )
+        }
+    };
+    let name = if bookmark.name.is_empty() {
+        own_name
+    } else {
+        bookmark.name
+    };
+    Place {
+        name,
+        symbol,
+        location,
+        address,
+        device: None,
+        starts_section: false,
+        is_bookmark: true,
+    }
+}
+
 /// Lists the folders of the user and the disks.
 pub fn places(drives: &[Drive], servers: &[Server]) -> Vec<Place> {
     let place = |name: String, symbol: &'static str, location: Location| Place {
         name,
         symbol,
         location: Some(location),
+        address: None,
         device: None,
         starts_section: false,
         is_bookmark: false,
@@ -252,19 +289,11 @@ pub fn places(drives: &[Drive], servers: &[Server]) -> Vec<Place> {
     };
     let own: Vec<Place> = bookmarks::all()
         .into_iter()
-        .filter(|bookmark| bookmark.folder.is_dir() && !is_known(&bookmark.folder))
-        .map(|bookmark| {
-            let location = Location::Folder(bookmark.folder);
-            let name = if bookmark.name.is_empty() {
-                location.name()
-            } else {
-                bookmark.name
-            };
-            Place {
-                is_bookmark: true,
-                ..place(name, "folder-symbolic", location)
-            }
+        .filter(|bookmark| match &bookmark.target {
+            Target::Folder(folder) => folder.is_dir() && !is_known(folder),
+            Target::Server(_) => true,
         })
+        .map(|bookmark| bookmark_place(bookmark, servers))
         .collect();
     folders.extend(own);
     if let Some(first) = folders.first_mut() {
@@ -284,6 +313,7 @@ pub fn places(drives: &[Drive], servers: &[Server]) -> Vec<Place> {
             "drive-removable-media-symbolic"
         },
         location: drive.folder.clone().map(Location::Folder),
+        address: None,
         device: Some(Device::Drive(drive.clone())),
         starts_section: false,
         is_bookmark: false,

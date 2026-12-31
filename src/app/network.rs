@@ -245,7 +245,7 @@ impl Files {
         }
     }
 
-    fn connect(&mut self, address: Address) {
+    pub(super) fn connect(&mut self, address: Address) {
         self.network.login_count = 0;
         match Connecting::start(address, self.network.waker.clone()) {
             Ok(connecting) => self.network.connecting = Some(connecting),

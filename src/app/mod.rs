@@ -754,6 +754,7 @@ impl Files {
         match event {
             Some(PlaceEvent::Go(location)) => self.tab().go_to(location),
             Some(PlaceEvent::OpenDrive(drive)) => self.drives.open(drive),
+            Some(PlaceEvent::Connect(address)) => self.connect(address),
             Some(PlaceEvent::Eject(device)) => self.eject(device),
             Some(PlaceEvent::Dropped(to, files)) => self.take_dropped(to, files),
             Some(PlaceEvent::Menu(index, at)) => {

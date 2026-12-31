@@ -16,7 +16,7 @@ use std::{
 use rtk::window::Waker;
 use runome_settings_daemon::client::{Bus, Service, ServiceLink};
 use serde::Deserialize;
-use zbus::{Connection as BusConnection, ObjectPath, OwnedObjectPath, OwnedVariant, Type};
+use zbus::{Connection as BusConnection, ObjectPath, OwnedObjectPath, OwnedVariant, Type, Variant};
 
 pub use address::Address;
 pub use connector::{ChoiceQuestion, ConnectEvent, Connecting, Login, LoginQuestion};
@@ -73,18 +73,50 @@ pub struct Server {
     path: OwnedObjectPath,
     pub name: String,
     pub folder: PathBuf,
+    /// What the folder is called on every computer, unless gvfs says too little about it.
+    address: Option<Address>,
+}
+
+/// Reads a fact, which is a text that ends with an empty byte.
+fn fact_text(value: &Variant) -> Option<String> {
+    match value {
+        Variant::Variant(inner) => fact_text(inner),
+        Variant::Str(text) => Some(text.to_string()),
+        other => {
+            let bytes: Vec<u8> = other.try_clone().ok()?.try_into().ok()?;
+            path_from(&bytes).into_os_string().into_string().ok()
+        }
+    }
 }
 
 impl Server {
     fn from_facts(facts: MountFacts) -> Option<Self> {
         let folder = path_from(&facts.folder);
         let is_shown = facts.is_visible && !folder.as_os_str().is_empty();
+        let (start, texts) = &facts.spec;
+        let texts = texts
+            .iter()
+            .filter_map(|(name, value)| Some((name.clone(), fact_text(value)?)))
+            .collect();
+        let address = Address::of_connection(&texts, &path_from(start));
         is_shown.then_some(Self {
             owner: facts.owner,
             path: facts.path,
             name: facts.name,
             folder,
+            address,
         })
+    }
+
+    /// Returns the address of a folder that is on the server.
+    pub fn address_of(&self, folder: &Path) -> Option<Address> {
+        self.address.as_ref()?.below(folder.strip_prefix(&self.folder).ok()?)
+    }
+
+    /// Returns where an address is on this computer, if it is on the server.
+    pub fn folder_of(&self, address: &Address) -> Option<PathBuf> {
+        let below = address.path_from(self.address.as_ref()?)?;
+        Some(self.folder.components().chain(below.components()).collect())
     }
 
     pub fn holds(&self, folder: &Path) -> bool {
@@ -202,6 +234,29 @@ mod tests {
             assert_eq!(name_below(connections, &folder).as_deref(), wanted);
             assert_eq!(name_below(connections, &folder.join("below")), None);
         }
+    }
+
+    #[test]
+    fn a_folder_of_a_server_and_its_address_lead_to_each_other() {
+        let server = Server {
+            owner: String::new(),
+            path: OwnedObjectPath::try_from("/").expect("the path is valid"),
+            name: "h".to_owned(),
+            folder: PathBuf::from("/run/user/1/gvfs/sftp:host=h"),
+            address: Address::parse("sftp://h/").ok(),
+        };
+        let folder = server.folder.join("srv/a");
+        let address = server.address_of(&folder).expect("the server has an address");
+        assert_eq!(address.to_string(), "sftp://h/srv/a");
+        assert_eq!(server.folder_of(&address), Some(folder));
+        assert_eq!(server.address_of(Path::new("/srv/a")), None);
+    }
+
+    #[test]
+    fn facts_are_read_as_bytes_and_as_texts() {
+        assert_eq!(fact_text(&Variant::from(b"nas\0".to_vec())).as_deref(), Some("nas"));
+        assert_eq!(fact_text(&Variant::from("nas")).as_deref(), Some("nas"));
+        assert_eq!(fact_text(&Variant::from(3_u32)), None);
     }
 
     #[test]

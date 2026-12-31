@@ -14,7 +14,7 @@ use crate::{
     job::Job,
     places::{Device, Location, Place},
     query::{Age, Group, Narrowing, Query},
-    servers::connection_name,
+    servers::{Address, connection_name},
     tab::{Step, Tab},
 };
 
@@ -49,6 +49,8 @@ pub enum PlaceEvent {
     Go(Location),
     /// Opens a disk that nobody used yet.
     OpenDrive(Drive),
+    /// Opens a folder on a server that is not connected yet.
+    Connect(Address),
     Eject(Device),
     Dropped(Location, CopiedFiles),
     /// The place in the list whose menu opens.
@@ -77,6 +79,8 @@ pub fn sidebar(
     scroll.show(ui, style, area, height, |ui, content| {
         let mut event = None;
         let mut y = content.y + LIST_EDGE;
+        // A bookmark can lead to the same folder as a server below it.
+        let current = places.iter().position(|place| place.location.as_ref() == Some(current));
         for (index, place) in places.iter().enumerate() {
             if place.starts_section {
                 let line = Rect::new(
@@ -90,7 +94,7 @@ pub fn sidebar(
             }
             let row = Rect::new(content.x + PADDING, y, content.width - PADDING * 2.0, PLACE_HEIGHT);
             y += PLACE_HEIGHT;
-            let is_current = place.location.as_ref() == Some(current);
+            let is_current = current == Some(index);
             event = show_place(ui, style, row, place, index, is_current).or(event);
         }
         event
@@ -146,10 +150,11 @@ fn show_place(
         event = Some(PlaceEvent::Menu(index, at));
     }
     if response.is_clicked {
-        event = match (&place.location, &place.device) {
-            (Some(location), _) => Some(PlaceEvent::Go(location.clone())),
-            (None, Some(Device::Drive(drive))) => Some(PlaceEvent::OpenDrive(drive.clone())),
-            (None, _) => None,
+        event = match (&place.location, &place.device, &place.address) {
+            (Some(location), ..) => Some(PlaceEvent::Go(location.clone())),
+            (None, Some(Device::Drive(drive)), _) => Some(PlaceEvent::OpenDrive(drive.clone())),
+            (None, _, Some(address)) => Some(PlaceEvent::Connect(address.clone())),
+            (None, _, None) => None,
         };
     }
     if let (Some(ejecting), Some(device)) = (ejecting, mounted) {

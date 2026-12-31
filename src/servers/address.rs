@@ -1,6 +1,9 @@
 //! Addresses of folders on other computers.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use zbus::Variant;
@@ -135,6 +138,68 @@ impl Address {
         })
     }
 
+    /// Returns the address of the folder where a connection starts, from the facts gvfs has about it.
+    pub fn of_connection(facts: &HashMap<String, String>, start: &Path) -> Option<Self> {
+        let fact = |name: &str| facts.get(name).cloned();
+        let kind = fact("type")?;
+        let (protocol, path) = match kind.as_str() {
+            "smb-share" => (Protocol::Smb, fact("share")?),
+            "dav" if fact("ssl").as_deref() == Some("true") => (Protocol::Davs, start.to_str()?.to_owned()),
+            "dav" => (Protocol::Dav, start.to_str()?.to_owned()),
+            _ => {
+                let (_, protocol) = *SCHEMES.iter().find(|(name, _)| *name == kind)?;
+                (protocol, start.to_str()?.to_owned())
+            }
+        };
+        let user = match (fact("domain"), fact("user")) {
+            (Some(domain), Some(user)) => Some(format!("{domain};{user}")),
+            (_, user) => user,
+        };
+        Some(Self {
+            protocol,
+            user,
+            host: fact("host").or_else(|| fact("server"))?.to_lowercase(),
+            port: fact("port").and_then(|port| port.parse().ok()),
+            path: format!("/{}", path.trim_matches('/')),
+        })
+    }
+
+    /// Returns the address of a folder below this one, unless its name cannot be written.
+    pub fn below(&self, folder: &Path) -> Option<Self> {
+        let path = format!("{}/{}", self.path, folder.to_str()?);
+        Some(Self {
+            path: format!("/{}", path.trim_matches('/')),
+            ..self.clone()
+        })
+    }
+
+    /// Returns the path from another address to this one, if this one is below it on the same server.
+    pub fn path_from(&self, start: &Self) -> Option<PathBuf> {
+        let server = |address: &Self| {
+            let user = address.user.clone();
+            (address.protocol, user, address.host.clone(), address.port)
+        };
+        let below = Path::new(&self.compared_path())
+            .strip_prefix(start.compared_path())
+            .ok()?
+            .to_owned();
+        (server(self) == server(start)).then_some(below)
+    }
+
+    /// Returns the path in the way it is compared, since Windows servers ignore the case of what they share.
+    fn compared_path(&self) -> String {
+        match self.share() {
+            Some((share, below)) => format!("/{}/{below}", share.to_lowercase()),
+            None => self.path.clone(),
+        }
+    }
+
+    /// Returns the last part of the path, or the server when there is none.
+    pub fn short_name(&self) -> &str {
+        let last = self.path.rsplit('/').next();
+        last.filter(|name| !name.is_empty()).unwrap_or(&self.host)
+    }
+
     /// Returns the shared folder of a Windows server with the path below it.
     fn share(&self) -> Option<(&str, &str)> {
         let path = self.path.trim_start_matches('/');
@@ -227,6 +292,39 @@ mod tests {
 
     fn address(text: &str) -> Address {
         Address::parse(text).expect("the address is valid")
+    }
+
+    #[test]
+    fn a_connection_has_the_address_it_came_from() {
+        let connection = |facts: &[(&str, &str)], start: &str| {
+            let facts = facts
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()));
+            let address = Address::of_connection(&facts.collect(), Path::new(start));
+            address.map(|address| address.to_string())
+        };
+        let sftp = [("type", "sftp"), ("host", "h"), ("user", "me"), ("port", "2222")];
+        assert_eq!(connection(&sftp, "/").as_deref(), Some("sftp://me@h:2222/"));
+        let smb = [("type", "smb-share"), ("server", "NAS"), ("share", "my music")];
+        assert_eq!(connection(&smb, "/").as_deref(), Some("smb://nas/my%20music"));
+        let dav = [("type", "dav"), ("ssl", "true"), ("host", "h")];
+        assert_eq!(connection(&dav, "/dav").as_deref(), Some("davs://h/dav"));
+        assert_eq!(connection(&[("type", "mtp"), ("host", "phone")], "/"), None);
+    }
+
+    #[test]
+    fn folders_are_found_below_their_server() {
+        let below = |start: &str, folder: &str| address(start).below(Path::new(folder)).map(|found| found.to_string());
+        assert_eq!(below("sftp://h/", "srv/a b").as_deref(), Some("sftp://h/srv/a%20b"));
+        assert_eq!(below("smb://nas/music", "").as_deref(), Some("smb://nas/music"));
+        let path = |to: &str, from: &str| address(to).path_from(&address(from));
+        assert_eq!(path("sftp://h/srv/a", "sftp://h/"), Some(PathBuf::from("srv/a")));
+        assert_eq!(
+            path("smb://nas/Music/Songs", "smb://nas/music"),
+            Some(PathBuf::from("Songs"))
+        );
+        assert_eq!(path("sftp://h/srvice", "sftp://h/srv"), None);
+        assert_eq!(path("sftp://other@h/srv", "sftp://h/"), None);
     }
 
     /// Returns the path and the facts in the order of their names.

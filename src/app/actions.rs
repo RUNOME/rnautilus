@@ -17,7 +17,8 @@ use runome_settings_daemon::settings::{Settings, may_remember_files, settings_fi
 use super::{Direction, Elsewhere, Files, MenuKind, questions::Asking};
 use crate::{
     archive::Format,
-    bookmarks, chrome,
+    bookmarks::{self, Target},
+    chrome,
     columns::Column,
     dialogs::{Captions, CompressDialog, NameDialog, OpenWith, Preferences, Properties, RenameMany, VisibleColumns},
     entry::{Entry, Order},
@@ -373,8 +374,8 @@ impl Files {
         }
     }
 
-    fn change_bookmark(&mut self, folder: &Path, is_wanted: bool) {
-        let result = bookmarks::change(folder, is_wanted);
+    fn change_bookmark(&mut self, target: &Target, is_wanted: bool) {
+        let result = bookmarks::change(target, is_wanted);
         self.report(result.map_err(|error| format!("The bookmark cannot be saved: {error}")));
         self.list_places();
     }
@@ -382,7 +383,10 @@ impl Files {
     fn toggle_bookmark(&mut self) {
         if let Some(folder) = self.folder() {
             let is_known = self.is_bookmark(&folder);
-            self.change_bookmark(&folder, !is_known);
+            // The folder of a server is only here while it is connected, but its address stays.
+            let address = self.servers.all().iter().find_map(|server| server.address_of(&folder));
+            let target = address.map_or(Target::Folder(folder), Target::Server);
+            self.change_bookmark(&target, !is_known);
         }
     }
 
@@ -420,6 +424,10 @@ impl Files {
             return;
         };
         let folder = place.location.as_ref().and_then(Location::folder).map(Path::to_owned);
+        if let (PlaceAction::Open, None, Some(address)) = (action, &place.location, &place.address) {
+            self.connect(address.clone());
+            return;
+        }
         match (action, place.location, place.device) {
             (PlaceAction::Open, Some(location), _) => self.tab().go_to(location),
             (PlaceAction::Open, None, Some(Device::Drive(drive))) => self.drives.open(drive),
@@ -429,8 +437,9 @@ impl Files {
             }
             (PlaceAction::Eject, _, Some(device)) => self.eject(device),
             (PlaceAction::RemoveBookmark, ..) => {
-                if let Some(folder) = folder {
-                    self.change_bookmark(&folder, false);
+                let target = place.address.map(Target::Server).or(folder.map(Target::Folder));
+                if let Some(target) = target {
+                    self.change_bookmark(&target, false);
                 }
             }
             (PlaceAction::Properties, ..) => {
