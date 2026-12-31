@@ -14,10 +14,12 @@ use super::{
 use crate::{
     archive::Format,
     chrome,
-    entry::{Entry, Kind, SortBy, items_text},
+    columns::Column,
+    entry::{Entry, Kind, items_text},
     launch,
     places::{Device, Location},
     templates,
+    view::ViewKind,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,13 +45,13 @@ pub struct Offer {
     is_runnable: bool,
 }
 
-const SORTINGS: [(&str, SortBy, bool); 6] = [
-    ("A-Z", SortBy::Name, false),
-    ("Z-A", SortBy::Name, true),
-    ("Last Modified", SortBy::Modified, false),
-    ("First Modified", SortBy::Modified, true),
-    ("Size", SortBy::Size, false),
-    ("Type", SortBy::Kind, false),
+const SORTINGS: [(&str, Column, bool); 6] = [
+    ("A-Z", Column::Name, false),
+    ("Z-A", Column::Name, true),
+    ("Last Modified", Column::Modified, false),
+    ("First Modified", Column::Modified, true),
+    ("Size", Column::Size, false),
+    ("Type", Column::Kind, false),
 ];
 
 fn is_archive(entry: &Entry) -> bool {
@@ -157,6 +159,11 @@ impl Files {
 
     fn view_items(&self) -> Items {
         let choices = &self.choices;
+        let order = self.order();
+        let last = match choices.view {
+            ViewKind::Icons => MenuItem::new("Captions…", "", Action::Captions),
+            ViewKind::List => MenuItem::new("Visible Columns…", "", Action::VisibleColumns),
+        };
         let mut items = vec![
             MenuItem::Steps {
                 label: "Icon Size",
@@ -167,14 +174,14 @@ impl Files {
             MenuItem::Heading("Sort"),
         ];
         items.extend(SORTINGS.into_iter().map(|(label, by, is_reversed)| {
-            let is_used = choices.order.by == by && (choices.order.is_reversed == is_reversed);
+            let is_used = order.by == by && order.is_reversed == is_reversed;
             MenuItem::new(label, "", Action::SortBy(by, is_reversed)).choice(is_used)
         }));
         items.extend([
             MenuItem::Line,
             MenuItem::new("Show Hidden Files", "Ctrl+H", Action::ShowHidden).check(choices.shows_hidden),
             MenuItem::Line,
-            MenuItem::new("Captions…", "", Action::Captions),
+            last,
         ]);
         items
     }

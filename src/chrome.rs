@@ -125,6 +125,8 @@ fn show_place(
     let drop = ui.drop_area(row, kinds);
     if let (Some(Copied::Files(files)), Some(location)) = (drop.dropped, &place.location) {
         event = Some(PlaceEvent::Dropped(location.clone(), files));
+    } else if drop.has_rested {
+        event = place.location.clone().map(PlaceEvent::Go);
     }
     let at_rest = if drop.is_over {
         style.palette.selected

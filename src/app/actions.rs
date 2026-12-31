@@ -18,8 +18,9 @@ use super::{Direction, Elsewhere, Files, MenuKind, questions::Asking};
 use crate::{
     archive::Format,
     bookmarks, chrome,
-    dialogs::{Captions, CompressDialog, NameDialog, OpenWith, Preferences, Properties, RenameMany},
-    entry::{Entry, SortBy},
+    columns::Column,
+    dialogs::{Captions, CompressDialog, NameDialog, OpenWith, Preferences, Properties, RenameMany, VisibleColumns},
+    entry::{Entry, Order},
     job::Task,
     launch,
     places::{Device, Location, Place},
@@ -94,11 +95,12 @@ pub enum Action {
     ToggleView,
     Icons,
     List,
-    SortBy(SortBy, bool),
+    SortBy(Column, bool),
     Smaller,
     Larger,
     NormalSize,
     Captions,
+    VisibleColumns,
     Preferences,
     Shortcuts,
     About,
@@ -121,7 +123,7 @@ pub enum PlaceAction {
 }
 
 /// A digit and the sign on the same key do the same.
-pub const SHORTCUTS: [(Modifiers, Keysym, Action); 58] = [
+pub const SHORTCUTS: &[(Modifiers, Keysym, Action)] = &[
     (Modifiers::NONE, Keysym::Return, Action::Open),
     (Modifiers::NONE, Keysym::KP_Enter, Action::Open),
     (Modifiers::ALT, Keysym::Down, Action::Open),
@@ -142,6 +144,8 @@ pub const SHORTCUTS: [(Modifiers, Keysym, Action); 58] = [
     (Modifiers::NONE, Keysym::Menu, Action::ShowFileMenu),
     (Modifiers::ALT, Keysym::Left, Action::Back),
     (Modifiers::ALT, Keysym::Right, Action::Forward),
+    (Modifiers::NONE, Keysym::XF86_Back, Action::Back),
+    (Modifiers::NONE, Keysym::XF86_Forward, Action::Forward),
     (Modifiers::ALT, Keysym::Up, Action::Up),
     (Modifiers::NONE, Keysym::BackSpace, Action::Up),
     (Modifiers::ALT, Keysym::Home, Action::Home),
@@ -474,10 +478,6 @@ impl Files {
             }
             Action::Icons => choices.view = ViewKind::Icons,
             Action::List => choices.view = ViewKind::List,
-            Action::SortBy(by, is_reversed) => {
-                choices.order.by = by;
-                choices.order.is_reversed = is_reversed;
-            }
             Action::Smaller => choices.resize(false),
             Action::Larger => choices.resize(true),
             Action::NormalSize => choices.use_normal_size(),
@@ -611,6 +611,12 @@ impl Files {
     fn open_sheet(&mut self, action: Action) {
         match action {
             Action::Captions => self.open_dialog(Captions::new(self.choices.clone())),
+            Action::VisibleColumns => {
+                let look = self.looks.of(&self.tabs[self.selected].location);
+                let is_own = look.is_some_and(|look| look.columns.is_some());
+                let columns = self.choices.columns_for(look).clone();
+                self.open_dialog(VisibleColumns::new(columns, is_own));
+            }
             Action::Preferences => self.open_dialog(Preferences::new(self.choices.clone())),
             Action::Shortcuts => self.open_dialog(ShortcutSheet::default()),
             Action::About => self.open_dialog(AboutSheet::default()),
@@ -673,11 +679,11 @@ impl Files {
             | Action::MoveTabRight
             | Action::MoveTabLeft
             | Action::ReopenTab => self.change_tab(action),
+            Action::SortBy(by, is_reversed) => self.sort(Order { by, is_reversed }),
             Action::ShowHidden
             | Action::ToggleView
             | Action::Icons
             | Action::List
-            | Action::SortBy(..)
             | Action::Smaller
             | Action::Larger
             | Action::NormalSize => self.change_view(action),

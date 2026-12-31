@@ -61,8 +61,9 @@ impl Preferences {
     /// Draws all choices and returns the work whose reach the user wants to change.
     fn show_rows(&mut self, page: &mut Page) -> Option<Work> {
         let choices = &mut self.choices;
-        page.group("General", 2);
+        page.group("General", 3);
         choices.has_folders_first ^= page.switch(titled("Sort Folders Before Files"), choices.has_folders_first);
+        choices.has_tree ^= page.switch(titled("Expandable Folders in List View"), choices.has_tree);
         let clicks = ["Single-Click", "Double-Click"];
         let used = usize::from(!choices.opens_with_one_click);
         if let Some(picked) = page.toggles(titled("Action to Open Items"), &clicks, used) {

@@ -10,6 +10,7 @@ mod preferences;
 mod properties;
 mod rename_many;
 mod server;
+mod visible_columns;
 
 use std::path::{Path, PathBuf};
 
@@ -26,10 +27,12 @@ pub use preferences::Preferences;
 pub use properties::Properties;
 pub use rename_many::RenameMany;
 pub use server::{LoginDialog, Protocols, TrustDialog};
+pub use visible_columns::VisibleColumns;
 
 use crate::{
     archive::{Password, Recipe},
     choices::Choices,
+    columns::Columns,
 };
 
 /// What the user decided in a dialog.
@@ -57,6 +60,8 @@ pub enum Decision {
         /// The kind of file that the program always opens from now on.
         always: Option<String>,
     },
+    /// The columns of lists, and whether they count only for the open folder. The dialog stays open.
+    Columns(Columns, bool),
     /// Counts at once while the dialog stays open.
     Choices(Box<Choices>),
     /// Gives files a star or takes it away while the dialog stays open.
@@ -70,7 +75,10 @@ pub enum Decision {
 impl Decision {
     /// Returns whether the dialog is no longer needed.
     pub fn is_last(&self) -> bool {
-        !matches!(self, Self::Choices(_) | Self::Star(..) | Self::Spread(_))
+        !matches!(
+            self,
+            Self::Choices(_) | Self::Columns(..) | Self::Star(..) | Self::Spread(_)
+        )
     }
 }
 

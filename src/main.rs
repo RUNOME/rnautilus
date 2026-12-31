@@ -6,12 +6,15 @@ mod bookmarks;
 mod choices;
 mod chooser;
 mod chrome;
+mod columns;
+mod config;
 mod dialogs;
 mod drives;
 mod entry;
 mod file_manager;
 mod files;
 mod filter;
+mod folder_looks;
 mod job;
 mod launch;
 mod loader;
@@ -27,6 +30,7 @@ mod tab;
 mod templates;
 mod tidy;
 mod trash;
+mod tree;
 mod view;
 
 use std::{

@@ -161,6 +161,12 @@ impl Files {
                     self.report(result.map_err(|error| format!("The choice cannot be saved: {error}")));
                 }
             }
+            Decision::Columns(columns, is_own) => {
+                if !is_own {
+                    self.change_choices(|choices| choices.columns = columns.clone());
+                }
+                self.change_look(|look| look.columns = is_own.then_some(columns));
+            }
             Decision::Choices(chosen) => self.change_choices(|choices| *choices = *chosen),
             Decision::Star(files, has_star) => self.star(&files, has_star),
             Decision::Spread(folders) => self.start(Task::Spread(folders), Direction::New),

@@ -14,6 +14,7 @@ use crate::{
     loader::{Effort, Loader, Wanted},
     places::Location,
     query::Query,
+    tree::{self, OpenFolders},
 };
 
 /// How the keyboard moves through the files.
@@ -31,6 +32,10 @@ pub struct Tab {
     forward: Vec<Location>,
     /// What the user looks for, while the search is open.
     pub search: Option<Query>,
+    /// Folders that are open inside the list.
+    open_folders: OpenFolders,
+    /// Whether folders open inside the list.
+    is_tree: bool,
     /// Everything in the folder, in order.
     all: Vec<Entry>,
     /// Which files can be used here.
@@ -71,6 +76,8 @@ impl Tab {
             back: Vec::new(),
             forward: Vec::new(),
             search: None,
+            open_folders: OpenFolders::default(),
+            is_tree: false,
             all: Vec::new(),
             shown: Shown::Everything,
             effort,
@@ -101,6 +108,7 @@ impl Tab {
             location: self.location.clone(),
             search: self.search.clone().unwrap_or_default(),
             effort: self.effort,
+            open_folders: self.open_folders.clone(),
         });
     }
 
@@ -117,6 +125,7 @@ impl Tab {
         let origin = from.filter(|_| is_above && location.folder().is_some());
         self.location = location;
         self.search = None;
+        self.open_folders.clear();
         self.all.clear();
         self.set_entries(Vec::new());
         self.problem = None;
@@ -161,6 +170,78 @@ impl Tab {
         if let Some(parent) = self.location.folder().and_then(Path::parent) {
             self.go_to(Location::Folder(parent.to_owned()));
         }
+    }
+
+    /// Returns whether folders open inside the list, which hits of a search do not.
+    pub fn can_open_folders(&self) -> bool {
+        self.is_tree && self.location.folder().is_some() && !self.is_searching()
+    }
+
+    pub fn is_open(&self, folder: &Path) -> bool {
+        self.open_folders.contains(folder)
+    }
+
+    /// Returns how many open folders a file is in.
+    pub fn depth(&self, entry: &Entry) -> usize {
+        let root = self.location.folder().filter(|_| self.can_open_folders());
+        root.map_or(0, |root| tree::depth(root, &entry.path))
+    }
+
+    /// Shows the files of a folder below it.
+    pub fn open_folder(&mut self, folder: PathBuf) {
+        self.open_folders.open(folder);
+        self.reload();
+    }
+
+    pub fn close_folder(&mut self, folder: &Path) {
+        self.open_folders.close(folder);
+        let is_outside = |entry: &Entry| entry.path == folder || !entry.path.starts_with(folder);
+        self.all.retain(is_outside);
+        let mut entries = std::mem::take(&mut self.entries);
+        entries.retain(is_outside);
+        self.set_entries(entries);
+        self.forget_missing();
+        // A list that is still being read may have the files of the closed folder.
+        if self.is_loading {
+            self.reload();
+        }
+    }
+
+    pub fn toggle_folder(&mut self, folder: PathBuf) {
+        if self.is_open(&folder) {
+            self.close_folder(&folder);
+        } else {
+            self.open_folder(folder);
+        }
+    }
+
+    /// Opens the folder at the cursor.
+    pub fn open_at_cursor(&mut self) {
+        let entry = self.position(self.cursor.as_ref()).map(|index| &self.entries[index]);
+        let folder = entry.filter(|entry| entry.is_folder() && !self.is_open(&entry.path));
+        if let Some(folder) = folder.map(|entry| entry.path.clone()) {
+            self.open_folder(folder);
+        }
+    }
+
+    /// Closes the folder at the cursor, or goes to the open folder the file is in.
+    pub fn close_at_cursor(&mut self) {
+        let Some(path) = self.cursor.clone() else {
+            return;
+        };
+        let outer = path.parent().filter(|outer| self.is_open(outer));
+        if self.is_open(&path) {
+            self.close_folder(&path);
+        } else if let Some(outer) = outer {
+            self.select_only(Some(outer.to_owned()));
+        }
+    }
+
+    /// Returns the folders whose files are shown.
+    pub fn shown_folders(&self) -> Vec<PathBuf> {
+        let root = self.location.folder().map(Path::to_owned);
+        let open = self.open_folders.iter().filter(|_| self.can_open_folders());
+        root.into_iter().chain(open.cloned()).collect()
     }
 
     /// Returns whether the tab shows hits instead of the folder.
@@ -215,7 +296,19 @@ impl Tab {
             arrangement.order.sort(&mut self.all, arrangement.has_folders_first);
         }
         let is_shown = |entry: &&Entry| (arrangement.shows_hidden || !entry.is_hidden) && self.shown.contains(entry);
-        self.set_entries(self.all.iter().filter(is_shown).cloned().collect());
+        let shown = self.all.iter().filter(is_shown).cloned();
+        self.is_tree = arrangement.is_tree;
+        let entries = match self.location.folder() {
+            Some(root) if self.can_open_folders() => self.open_folders.nest(root, shown),
+            Some(root) if !self.is_searching() => OpenFolders::default().nest(root, shown),
+            _ => shown.collect(),
+        };
+        self.set_entries(entries);
+        self.forget_missing();
+    }
+
+    /// Takes files that are not shown anymore out of the selection.
+    fn forget_missing(&mut self) {
         let paths: HashSet<&PathBuf> = self.entries.iter().map(|entry| &entry.path).collect();
         self.selected.retain(|path| paths.contains(path));
         self.cursor.take_if(|path| !paths.contains(path));

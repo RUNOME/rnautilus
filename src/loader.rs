@@ -27,6 +27,7 @@ use crate::{
     places::Location,
     query::{Finder, Query},
     starred, trash,
+    tree::OpenFolders,
 };
 
 /// Counting what is in folders may hold back the list for this long.
@@ -50,6 +51,8 @@ pub struct Wanted {
     pub location: Location,
     pub search: Query,
     pub effort: Effort,
+    /// Folders whose files are shown below them.
+    pub open_folders: OpenFolders,
 }
 
 /// Returns whether a folder is on another computer, where everything takes longer.
@@ -146,7 +149,16 @@ fn load(wanted: &Wanted, is_wanted: &dyn Fn() -> bool) -> Result<Vec<Entry>, Str
         Location::Starred => starred::starred()
             .map(|files| known_entries(files, &finder))
             .map_err(|error| reason(&error)),
-        Location::Folder(folder) if wanted.search.is_empty() => read_folder(folder).map_err(|error| reason(&error)),
+        Location::Folder(folder) if wanted.search.is_empty() => {
+            let mut entries = read_folder(folder).map_err(|error| reason(&error))?;
+            for open in wanted.open_folders.iter() {
+                match read_folder(open) {
+                    Ok(inner) => entries.extend(inner),
+                    Err(error) => tracing::debug!(%error, folder = ?open, "An open folder cannot be read"),
+                }
+            }
+            Ok(entries)
+        }
         Location::Folder(folder) => {
             let mut hits = Vec::new();
             let search = Search {
@@ -219,10 +231,11 @@ impl Loader {
     }
 }
 
-/// Notices changes in the folder that is shown.
+/// Notices changes in the folders that are shown.
 pub struct FolderWatch {
     queue: Arc<OwnedFd>,
-    watched: Option<(PathBuf, i32)>,
+    /// Folders with the number of their watch, if the system gave them one.
+    watched: Vec<(PathBuf, Option<i32>)>,
     has_changed: Arc<AtomicBool>,
 }
 
@@ -250,20 +263,12 @@ impl FolderWatch {
         })?;
         Ok(Self {
             queue,
-            watched: None,
+            watched: Vec::new(),
             has_changed,
         })
     }
 
-    pub fn watch(&mut self, folder: Option<PathBuf>) {
-        if self.watched.as_ref().map(|(path, _)| path) == folder.as_ref() {
-            return;
-        }
-        if let Some((path, watch)) = self.watched.take()
-            && let Err(error) = inotify::remove_watch(&self.queue, watch)
-        {
-            tracing::debug!(%error, ?path, "The folder was not watched anymore");
-        }
+    fn add(&self, folder: &Path) -> Option<i32> {
         let flags = WatchFlags::CREATE
             | WatchFlags::DELETE
             | WatchFlags::MOVE
@@ -271,12 +276,32 @@ impl FolderWatch {
             | WatchFlags::ATTRIB
             | WatchFlags::DELETE_SELF
             | WatchFlags::ONLYDIR;
-        self.watched = folder.and_then(|path| {
-            let watch = inotify::add_watch(&self.queue, &path, flags)
-                .inspect_err(|error| tracing::debug!(%error, ?path, "Changes in a folder are not noticed"))
-                .ok()?;
-            Some((path, watch))
-        });
+        inotify::add_watch(&self.queue, folder, flags)
+            .inspect_err(|error| tracing::debug!(%error, ?folder, "Changes in a folder are not noticed"))
+            .ok()
+    }
+
+    /// Follows these folders and no others.
+    pub fn watch(&mut self, folders: &[PathBuf]) {
+        let watched = std::mem::take(&mut self.watched);
+        let (kept, left): (Vec<_>, Vec<_>) = watched.into_iter().partition(|(path, _)| folders.contains(path));
+        self.watched = kept;
+        for (path, watch) in left {
+            // Two paths to one folder share a watch.
+            let is_shared = self.watched.iter().any(|(_, other)| *other == watch);
+            let Some(watch) = watch.filter(|_| !is_shared) else {
+                continue;
+            };
+            if let Err(error) = inotify::remove_watch(&self.queue, watch) {
+                tracing::debug!(%error, ?path, "The folder was not watched anymore");
+            }
+        }
+        for folder in folders {
+            if !self.watched.iter().any(|(path, _)| path == folder) {
+                let watch = self.add(folder);
+                self.watched.push((folder.clone(), watch));
+            }
+        }
     }
 
     pub fn take_change(&self) -> bool {
@@ -328,6 +353,7 @@ mod tests {
             location: Location::Folder(PathBuf::from("/no/such/folder")),
             search: Query::default(),
             effort: Effort::default(),
+            open_folders: OpenFolders::default(),
         };
         assert!(load(&wanted, &|| true).is_err());
     }

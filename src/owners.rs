@@ -2,6 +2,8 @@
 
 use std::{cell::RefCell, collections::HashMap, fs};
 
+use rustix::process::geteuid;
+
 /// Reads the names with their numbers from a list such as the one of all users.
 fn read_names(text: &str) -> HashMap<u32, String> {
     const NUMBER_FIELD: usize = 2;
@@ -23,6 +25,7 @@ fn names_in(list: &str) -> HashMap<u32, String> {
 
 thread_local! {
     static USERS: RefCell<Option<HashMap<u32, String>>> = const { RefCell::new(None) };
+    static GROUPS: RefCell<Option<HashMap<u32, String>>> = const { RefCell::new(None) };
 }
 
 fn name_or_number(names: &HashMap<u32, String>, id: u32) -> String {
@@ -34,8 +37,18 @@ pub fn user_name(id: u32) -> String {
     USERS.with_borrow_mut(|users| name_or_number(users.get_or_insert_with(|| names_in("/etc/passwd")), id))
 }
 
+/// Returns the name of a user, and says so if it is the one at the computer.
+pub fn owner_text(id: u32) -> String {
+    let name = user_name(id);
+    if id == geteuid().as_raw() {
+        format!("{name} (You)")
+    } else {
+        name
+    }
+}
+
 pub fn group_name(id: u32) -> String {
-    name_or_number(&names_in("/etc/group"), id)
+    GROUPS.with_borrow_mut(|groups| name_or_number(groups.get_or_insert_with(|| names_in("/etc/group")), id))
 }
 
 #[cfg(test)]

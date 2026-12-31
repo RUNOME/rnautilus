@@ -1,6 +1,9 @@
 //! Draws the files of a tab as icons or as a list.
 
-use std::path::{Path, PathBuf};
+use std::{
+    iter,
+    path::{Path, PathBuf},
+};
 
 use rlibadwaita::widgets::{Style, Thumbnails};
 use rtk::{
@@ -12,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     choices::{Caption, ICON_SIZES},
-    entry::{Entry, Kind, Order, SortBy, TimeStyle, permissions_text},
-    owners,
+    columns::{Column, Columns},
+    entry::{Entry, Kind, Order, TimeStyle},
     places::Location,
     tab::{Step, Tab},
 };
@@ -37,13 +40,14 @@ const ROW_GAP: f32 = 8.0;
 const COLUMN_HEADER_HEIGHT: f32 = 26.0;
 /// Between the list and the edge of the window.
 const LIST_MARGIN: f32 = 9.0;
+/// The arrow that opens a folder inside the list.
+const ARROW_SIZE: f32 = 16.0;
+/// How much further to the right the files of an open folder are.
+const DEPTH_INDENT: f32 = 20.0;
 const COLUMN_GAP: f32 = 6.0;
-const SIZE_COLUMN: f32 = 84.0;
-const TIME_COLUMN: f32 = 132.0;
-const EXACT_TIME_COLUMN: f32 = 176.0;
 const STAR_COLUMN: f32 = 34.0;
-/// Narrower lists show only names.
-const MIN_COLUMNS_WIDTH: f32 = 460.0;
+/// Columns that would leave less than this for a name with its icon are not shown.
+const MIN_NAME_WIDTH: f32 = 196.0;
 /// The size of the star at the corner of a starred file.
 const STAR_ICON: f32 = 16.0;
 const LINK_ICON: f32 = 12.0;
@@ -69,11 +73,15 @@ pub enum ViewEvent {
     Open,
     FileMenu(Point),
     FolderMenu(Point),
-    Sort(SortBy),
+    Sort(Column),
     /// Files were dropped on a folder.
     Dropped(Location, CopiedFiles),
+    /// Files were held over a folder for a while.
+    Rested(Location),
     /// The star of a file was used.
     Star(PathBuf),
+    /// A folder opens or closes inside the list.
+    Toggle(PathBuf),
 }
 
 /// Where each file is, measured from the top of the content.
@@ -168,22 +176,15 @@ pub fn message(ui: &mut Ui, style: &Style, area: Rect, symbol: &str, title: &str
 }
 
 fn show_columns(ui: &mut Ui, style: &Style, area: Rect, look: &Look) -> Option<ViewEvent> {
-    const ARROW_SIZE: f32 = 16.0;
     let mut event = None;
-    let row = Columns::new(area, look);
-    let columns = [
-        (SortBy::Name, "Name", Some(row.name_with_icon())),
-        (SortBy::Size, "Size", row.size),
-        (SortBy::Modified, "Modified", row.time),
-    ];
-    for (by, label, place) in columns {
-        let Some(place) = place else {
-            continue;
-        };
+    let row = RowParts::new(area, look, None);
+    let name = (Column::Name, row.name_with_icon());
+    for (column, place) in iter::once(name).chain(row.details) {
+        let label = column.title();
         let id = Id::new(("column", label));
         let response = ui.sense(id, place);
         ui.describe(id, place, PartKind::Button, &format!("Sort by {label}"));
-        let is_used = look.order.by == by;
+        let is_used = look.order.by == column;
         let mut text = style.small().weight(rtk::Weight::Bold);
         if response.is_hovered {
             text.color = style.palette.text;
@@ -192,8 +193,7 @@ fn show_columns(ui: &mut Ui, style: &Style, area: Rect, look: &Look) -> Option<V
         if is_used {
             let x = place.x + ui.text.measure(label, text).width + COLUMN_GAP;
             let arrow = Rect::new(x, place.y, ARROW_SIZE, place.height);
-            // Names start with A, while times and sizes start with the largest.
-            let is_rising = (by == SortBy::Name) != look.order.is_reversed;
+            let is_rising = column.starts_with_largest() == look.order.is_reversed;
             let symbol = if is_rising {
                 "pan-up-symbolic"
             } else {
@@ -202,49 +202,82 @@ fn show_columns(ui: &mut Ui, style: &Style, area: Rect, look: &Look) -> Option<V
             style.symbol(ui, symbol, arrow, text.color);
         }
         if response.is_clicked {
-            event = Some(ViewEvent::Sort(by));
+            event = Some(ViewEvent::Sort(column));
         }
     }
     event
 }
 
+/// The place of a file in a list whose folders open inside it.
+#[derive(Clone, Copy)]
+struct Branch {
+    depth: usize,
+    is_open: bool,
+}
+
+impl Branch {
+    fn of(tab: &Tab, entry: &Entry) -> Option<Self> {
+        tab.can_open_folders().then(|| Self {
+            depth: tab.depth(entry),
+            is_open: tab.is_open(&entry.path),
+        })
+    }
+}
+
 /// The parts of a row in the list.
-struct Columns {
+struct RowParts {
+    arrow: Option<Rect>,
     icon: Rect,
     name: Rect,
-    size: Option<Rect>,
-    time: Option<Rect>,
+    details: Vec<(Column, Rect)>,
     star: Option<Rect>,
 }
 
-impl Columns {
-    fn new(row: Rect, look: &Look) -> Self {
-        let has_details = row.width >= MIN_COLUMNS_WIDTH;
+impl RowParts {
+    /// Finds the parts, with room for an arrow if folders open inside the list.
+    fn new(row: Rect, look: &Look, branch: Option<Branch>) -> Self {
+        let arrow = branch.map(|branch| {
+            let x = row.x + ROW_EDGE + branch.depth as f32 * DEPTH_INDENT;
+            Rect::new(x, row.y, ARROW_SIZE, row.height)
+        });
         let icon = Rect::new(
-            row.x + ROW_EDGE,
+            arrow.map_or(row.x + ROW_EDGE, |arrow| arrow.right()),
             row.y + (row.height - look.icon_px) / 2.0,
             look.icon_px,
             look.icon_px,
         );
-        let start = icon.right() + ROW_EDGE;
-        let time_width = if look.times.is_exact {
-            EXACT_TIME_COLUMN
-        } else {
-            TIME_COLUMN
-        };
-        let details = if has_details {
-            SIZE_COLUMN + time_width + STAR_COLUMN
+        let place = |x: f32, width: f32| Rect::new(x, row.y, width, row.height);
+        let star_x = row.right() - ROW_EDGE - STAR_COLUMN;
+        let has_star = row.width >= MIN_NAME_WIDTH + STAR_COLUMN + ROW_EDGE * 2.0;
+        let mut end = if has_star { star_x } else { row.right() - ROW_EDGE };
+        // The last columns go first when there is no room for all of them.
+        let mut room = if has_star {
+            end - row.x - ROW_EDGE - MIN_NAME_WIDTH
         } else {
             0.0
         };
-        let end = row.right() - ROW_EDGE - details;
-        let place = |x: f32, width: f32| Rect::new(x, row.y, width, row.height);
+        let mut fitting = Vec::new();
+        for column in look.columns.shown() {
+            let width = column.width(look.times);
+            room -= width;
+            if room < 0.0 {
+                break;
+            }
+            fitting.push((column, width));
+        }
+        let mut details = Vec::new();
+        for (column, width) in fitting.into_iter().rev() {
+            end -= width;
+            details.push((column, place(end, width - COLUMN_GAP)));
+        }
+        details.reverse();
+        let start = icon.right() + ROW_EDGE;
         Self {
+            arrow,
             icon,
-            name: place(start, end - start - COLUMN_GAP),
-            size: has_details.then(|| place(end, SIZE_COLUMN - COLUMN_GAP)),
-            time: has_details.then(|| place(end + SIZE_COLUMN, time_width - COLUMN_GAP)),
-            star: has_details.then(|| place(row.right() - ROW_EDGE - STAR_COLUMN, STAR_COLUMN)),
+            name: place(start, (end - start - COLUMN_GAP).max(0.0)),
+            details,
+            star: has_star.then(|| place(star_x, STAR_COLUMN)),
         }
     }
 
@@ -300,10 +333,10 @@ impl Painter<'_> {
         self.look.starred.contains(&entry.path)
     }
 
-    fn entry(&mut self, ui: &mut Ui, entry: &Entry, cell: Rect) {
+    fn entry(&mut self, ui: &mut Ui, entry: &Entry, cell: Rect, branch: Option<Branch>) {
         let icon = match self.kind {
             ViewKind::Icons => self.tile(ui, entry, cell),
-            ViewKind::List => self.row(ui, entry, cell),
+            ViewKind::List => self.row(ui, entry, cell, branch),
         };
         if self.kind == ViewKind::Icons && self.is_starred(entry) {
             let corner = Point::new(icon.right(), icon.y + STAR_ICON / 2.0);
@@ -346,15 +379,26 @@ impl Painter<'_> {
         let small = self.style.small().align(Align::Center);
         for caption in self.look.shown_captions() {
             let place = Rect::new(name.x, top, width, CAPTION_HEIGHT);
-            let text = caption_text(entry, *caption, self.look.times);
+            let column = caption.column();
+            let text = column
+                .map(|column| column.text(entry, self.look.times))
+                .unwrap_or_default();
             ui.text.draw(ui.canvas, &text, place, small);
             top += CAPTION_HEIGHT;
         }
         icon
     }
 
-    fn row(&mut self, ui: &mut Ui, entry: &Entry, cell: Rect) -> Rect {
-        let columns = Columns::new(cell, self.look);
+    fn row(&mut self, ui: &mut Ui, entry: &Entry, cell: Rect, branch: Option<Branch>) -> Rect {
+        let columns = RowParts::new(cell, self.look, branch);
+        if let (Some(place), Some(branch), true) = (columns.arrow, branch, entry.is_folder()) {
+            let symbol = if branch.is_open {
+                "pan-down-symbolic"
+            } else {
+                "pan-end-symbolic"
+            };
+            self.style.symbol(ui, symbol, place, self.style.palette.text);
+        }
         self.icon(ui, entry, columns.icon);
         let mut name = entry.name.clone();
         let parent = entry.path.parent();
@@ -364,18 +408,13 @@ impl Painter<'_> {
             name = format!("{name}  ({})", folder.display());
         }
         ui.text.draw(ui.canvas, &name, columns.name, self.text_style(entry));
-        let details = [
-            (columns.size, entry.size_text()),
-            (columns.time, self.look.times.text(entry.modified_at)),
-        ];
         let faded = TextStyle {
             color: self.style.palette.dim_text,
             ..self.style.text()
         };
-        for (place, text) in details {
-            if let Some(place) = place {
-                ui.text.draw(ui.canvas, &text, place, faded);
-            }
+        for (column, place) in columns.details {
+            let text = column.text(entry, self.look.times);
+            ui.text.draw(ui.canvas, &text, place, faded);
         }
         if let Some(place) = columns.star {
             let (symbol, color) = if self.is_starred(entry) {
@@ -386,20 +425,6 @@ impl Painter<'_> {
             self.style.symbol(ui, symbol, place, color);
         }
         columns.icon
-    }
-}
-
-/// Writes what the user wants to see below the name of a file.
-fn caption_text(entry: &Entry, caption: Caption, times: TimeStyle) -> String {
-    match caption {
-        Caption::None => String::new(),
-        Caption::Size => entry.size_text(),
-        Caption::Kind => entry.kind.name().to_owned(),
-        Caption::Modified => times.text(entry.modified_at),
-        Caption::Accessed => times.text(entry.accessed_at),
-        Caption::Created => times.text(entry.created_at),
-        Caption::Owner => owners::user_name(entry.user_id),
-        Caption::Permissions => permissions_text(entry.mode),
     }
 }
 
@@ -429,6 +454,19 @@ fn icon_grid(ui: &mut Ui, style: &Style, tab: &mut Tab, width: f32, look: &Look)
         tile_width,
         lines.iter().map(|lines| base + *lines.max(&1) as f32 * LINE_HEIGHT),
     )
+}
+
+/// Lets the arrow keys open and close folders inside the list.
+fn follow_tree_keys(ui: &mut Ui, tab: &mut Tab) {
+    if !tab.can_open_folders() {
+        return;
+    }
+    while ui.shortcut(Modifiers::NONE, Keysym::Right) {
+        tab.open_at_cursor();
+    }
+    while ui.shortcut(Modifiers::NONE, Keysym::Left) {
+        tab.close_at_cursor();
+    }
 }
 
 fn follow_keys(ui: &mut Ui, tab: &mut Tab, grid: &Grid, area_height: f32) {
@@ -490,7 +528,7 @@ fn drop_on(ui: &mut Ui, style: &Style, folder: &Location, place: Rect) -> Option
     }
     match response.dropped {
         Some(Copied::Files(files)) => Some(ViewEvent::Dropped(folder.clone(), files)),
-        _ => None,
+        _ => response.has_rested.then(|| ViewEvent::Rested(folder.clone())),
     }
 }
 
@@ -536,6 +574,7 @@ pub struct Look<'a> {
     pub order: Order,
     pub starred: &'a [PathBuf],
     pub captions: &'a [Caption],
+    pub columns: &'a Columns,
     pub times: TimeStyle,
     pub opens_with_one_click: bool,
     pub has_thumbnails: bool,
@@ -580,17 +619,27 @@ fn follow_file(
     cell: Rect,
 ) -> (Color, Option<ViewEvent>) {
     let id = Id::new(("file", index));
-    let star = match painter.kind {
-        ViewKind::List => Columns::new(cell, painter.look).star,
-        ViewKind::Icons => None,
+    let entry = &tab.entries[index];
+    let branch = Branch::of(tab, entry);
+    let (star, arrow) = match painter.kind {
+        ViewKind::List => {
+            let columns = RowParts::new(cell, painter.look, branch);
+            (columns.star, columns.arrow.filter(|_| entry.is_folder()))
+        }
+        ViewKind::Icons => (None, None),
     };
-    // The star lies on the row, so it takes the pointer first.
+    // The star and the arrow lie on the row, so they take the pointer first.
     let star = star.map(|place| ui.sense(Id::new(("star", index)), place));
+    let arrow = arrow.map(|place| ui.sense(Id::new(("arrow", index)), place));
     let response = ui.sense(id, cell);
     let modifiers = ui.input.modifiers;
-    let entry = &tab.entries[index];
     let is_selected = tab.is_selected(entry);
-    let detail = if entry.is_folder() { "Folder" } else { "" };
+    let detail = match branch {
+        _ if !entry.is_folder() => "",
+        None => "Folder",
+        Some(Branch { is_open: true, .. }) => "Expanded folder",
+        Some(Branch { is_open: false, .. }) => "Collapsed folder",
+    };
     ui.describe_more(id, cell, PartKind::ListItem(is_selected), &entry.name, detail);
     if tab.cursor.as_ref() == Some(&entry.path) {
         ui.read(id);
@@ -598,6 +647,9 @@ fn follow_file(
     let mut event = None;
     if star.is_some_and(|star| star.is_clicked) {
         event = Some(ViewEvent::Star(entry.path.clone()));
+    }
+    if arrow.is_some_and(|arrow| arrow.is_clicked) {
+        event = Some(ViewEvent::Toggle(entry.path.clone()));
     }
     if response.pressed.is_some() && !response.is_double_clicked {
         // Several selected files stay selected, since the user may want to drag them.
@@ -654,6 +706,8 @@ pub fn show(ui: &mut Ui, style: &Style, area: Rect, tab: &mut Tab, look: &Look, 
             cursor_place: None,
         };
     }
+    // Closing a folder takes files away, so it comes before every file gets its place.
+    follow_tree_keys(ui, tab);
     let has_search = tab.is_searching();
     let mut event = None;
     let mut area = area;
@@ -714,10 +768,14 @@ pub fn show(ui: &mut Ui, style: &Style, area: Rect, tab: &mut Tab, look: &Look, 
                 ui.canvas.stroke_rounded(cell, RADIUS, FOCUS_WIDTH, ring);
             }
             let entry = &tab.entries[index];
-            painter.entry(ui, entry, cell);
+            painter.entry(ui, entry, cell, Branch::of(tab, entry));
             if tab.takes_drops && entry.is_folder() && tab.location != Location::Trash {
                 let folder = Location::Folder(entry.path.clone());
-                event = drop_on(ui, style, &folder, cell).or(event);
+                // A folder that is dragged itself stays closed.
+                let is_dragged = tab.is_selected(entry);
+                let dropped = drop_on(ui, style, &folder, cell);
+                let dropped = dropped.filter(|event| !is_dragged || !matches!(event, ViewEvent::Rested(_)));
+                event = dropped.or(event);
             }
         }
         if tab.takes_drops && !has_search && tab.location.takes_files() {
@@ -768,12 +826,14 @@ mod tests {
     #[test]
     fn larger_icons_have_room_for_more_captions() {
         let captions = [Caption::Size, Caption::None, Caption::Kind];
+        let columns = Columns::default();
         let look = |icon_px: f32, captions| Look {
             kind: ViewKind::Icons,
             icon_px,
             order: Order::default(),
             starred: &[],
             captions,
+            columns: &columns,
             times: TimeStyle::default(),
             opens_with_one_click: false,
             has_thumbnails: true,

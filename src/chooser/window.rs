@@ -124,7 +124,9 @@ impl ChooserWindow {
         waker: Waker,
         wait_for_end: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        let choices = Choices::load();
+        let mut choices = Choices::load();
+        // A name the user types belongs to the folder that is open, not to one inside the list.
+        choices.has_tree &= matches!(request.purpose, Purpose::OpenFiles | Purpose::OpenFolders);
         let mut tab = Tab::new(
             Location::Folder(start_folder(&request)),
             choices.effort(),
@@ -268,15 +270,17 @@ impl ChooserWindow {
         if chrome::is_typing_search(ui, &self.tab) || ui.has_focus(Id::new(NAME_FIELD)) {
             return;
         }
-        let steps: [(_, _, fn(&mut Tab)); 6] = [
+        let steps: &[(_, _, fn(&mut Tab))] = &[
             (Modifiers::ALT, Keysym::Left, Tab::go_back),
             (Modifiers::ALT, Keysym::Right, Tab::go_forward),
+            (Modifiers::NONE, Keysym::XF86_Back, Tab::go_back),
+            (Modifiers::NONE, Keysym::XF86_Forward, Tab::go_forward),
             (Modifiers::ALT, Keysym::Up, Tab::go_up),
             (Modifiers::NONE, Keysym::BackSpace, Tab::go_up),
             (Modifiers::NONE, Keysym::F5, Tab::reload),
             (Modifiers::CTRL, Keysym::a, Tab::select_all),
         ];
-        for (modifiers, key, step) in steps {
+        for &(modifiers, key, step) in steps {
             if ui.shortcut(modifiers, key) {
                 step(&mut self.tab);
                 ui.refresh();
@@ -284,7 +288,7 @@ impl ChooserWindow {
         }
         if ui.shortcut(Modifiers::CTRL, Keysym::h) {
             self.choices.shows_hidden = !self.choices.shows_hidden;
-            self.tab.arrange(self.choices.arrangement());
+            self.tab.arrange(self.choices.arrangement(None));
         }
         if ui.shortcut(Modifiers::CTRL, Keysym::f) {
             chrome::toggle_search(ui, &mut self.tab, &mut self.search);
@@ -462,7 +466,7 @@ impl ChooserWindow {
             Some(Action::Reload) => self.tab.reload(),
             Some(Action::ShowHidden) => {
                 self.choices.shows_hidden = !self.choices.shows_hidden;
-                self.tab.arrange(self.choices.arrangement());
+                self.tab.arrange(self.choices.arrangement(None));
             }
             None => {}
         }
@@ -507,7 +511,7 @@ impl ChooserWindow {
             Setting::Filter => {
                 self.request.filter = chosen;
                 self.tab.shown = shown_files(&self.request);
-                self.tab.arrange(self.choices.arrangement());
+                self.tab.arrange(self.choices.arrangement(None));
             }
             Setting::Choice(index) => {
                 let choice = &mut self.request.choices[index];
@@ -549,6 +553,7 @@ impl ChooserWindow {
             order: self.choices.order,
             starred: &[],
             captions: &self.choices.captions,
+            columns: &self.choices.columns,
             times: TimeStyle {
                 is_clock_24h: false,
                 is_exact: self.choices.has_exact_times,
@@ -561,8 +566,10 @@ impl ChooserWindow {
             Some(ViewEvent::Open) => self.open_selected(),
             Some(ViewEvent::Sort(by)) => {
                 self.choices.order.choose(by);
-                self.tab.arrange(self.choices.arrangement());
+                self.tab.arrange(self.choices.arrangement(None));
             }
+            Some(ViewEvent::Toggle(ref folder)) => self.tab.toggle_folder(folder.clone()),
+            Some(ViewEvent::Rested(ref folder)) => self.tab.go_to(folder.clone()),
             Some(ViewEvent::FileMenu(_) | ViewEvent::FolderMenu(_) | ViewEvent::Dropped(..) | ViewEvent::Star(_))
             | None => {}
         }
@@ -679,13 +686,13 @@ impl App for ChooserWindow {
             self.tab.reload();
         }
         self.follow_drives();
-        self.tab.update(self.choices.arrangement());
+        self.tab.update(self.choices.arrangement(None));
         let is_covered = self.menu.is_open() || self.new_folder.is_some() || self.replacing.is_some();
         ui.covered(is_covered, |ui| self.content(ui, &style));
         self.show_menu(ui, &style);
         self.show_new_folder(ui, &style);
         self.ask_to_replace(ui, &style);
-        self.watch.watch(Some(self.folder().to_owned()));
+        self.watch.watch(&self.tab.shown_folders());
     }
 
     fn is_running(&mut self) -> bool {

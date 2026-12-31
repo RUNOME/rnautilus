@@ -12,7 +12,7 @@ use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use mime_guess::mime;
 use serde::{Deserialize, Serialize};
 
-use crate::trash::TrashItem;
+use crate::{columns::Column, trash::TrashItem};
 
 const ANY_EXECUTE_BIT: u32 = 0o111;
 
@@ -202,6 +202,17 @@ pub fn items_text(count: usize) -> String {
     }
 }
 
+impl Entry {
+    /// Returns the name programs use for the kind of file.
+    pub fn detailed_kind(&self) -> String {
+        if self.is_folder() {
+            return "inode/directory".to_owned();
+        }
+        let guess = mime_guess::from_path(&self.path).first();
+        guess.map_or_else(|| "application/octet-stream".to_owned(), |kind| kind.to_string())
+    }
+}
+
 /// Counts what the folders of a list hold as long as that is wanted, and returns whether all are counted.
 pub fn count_items(entries: &mut [Entry], is_wanted: &dyn Fn() -> bool) -> bool {
     for entry in entries.iter_mut().filter(|entry| entry.is_folder()) {
@@ -303,28 +314,21 @@ pub fn size_text(bytes: u64) -> String {
 
 /// Writes permissions the way the ls command does.
 pub fn permissions_text(mode: u32) -> String {
+    /// The parts of a mode that say what kind of file it is.
+    const KIND_BITS: u32 = 0o170_000;
+    const FOLDER: u32 = 0o040_000;
     const BITS: [char; 9] = ['r', 'w', 'x', 'r', 'w', 'x', 'r', 'w', 'x'];
     let last = BITS.len() - 1;
     let is_set = |index: usize| mode >> (last - index) & 1 == 1;
     let letters = BITS.iter().enumerate();
-    letters
-        .map(|(index, letter)| if is_set(index) { *letter } else { '-' })
-        .collect()
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SortBy {
-    #[default]
-    Name,
-    Modified,
-    Size,
-    Kind,
+    let kind = if mode & KIND_BITS == FOLDER { 'd' } else { '-' };
+    let letters = letters.map(|(index, letter)| if is_set(index) { *letter } else { '-' });
+    std::iter::once(kind).chain(letters).collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Order {
-    pub by: SortBy,
+    pub by: Column,
     pub is_reversed: bool,
 }
 
@@ -334,25 +338,20 @@ pub struct Arrangement {
     pub order: Order,
     pub shows_hidden: bool,
     pub has_folders_first: bool,
+    /// Whether folders open inside the list.
+    pub is_tree: bool,
 }
 
 impl Order {
     /// Sorts by a column, and the other way around if it is used already.
-    pub fn choose(&mut self, by: SortBy) {
+    pub fn choose(&mut self, by: Column) {
         self.is_reversed = self.by == by && !self.is_reversed;
         self.by = by;
     }
 
     pub fn sort(self, entries: &mut [Entry], has_folders_first: bool) {
         entries.sort_by(|a, b| {
-            let by_column = match self.by {
-                SortBy::Name => Ordering::Equal,
-                // The newest and the largest are what a user looks for first.
-                SortBy::Modified => b.modified_at.cmp(&a.modified_at),
-                SortBy::Size => b.size_bytes.cmp(&a.size_bytes),
-                SortBy::Kind => a.kind.name().cmp(b.kind.name()),
-            };
-            let order = by_column.then_with(|| compare_names(&a.name, &b.name));
+            let order = self.by.compare(a, b).then_with(|| compare_names(&a.name, &b.name));
             let order = if self.is_reversed { order.reverse() } else { order };
             let by_folder = b.is_folder().cmp(&a.is_folder());
             if has_folders_first {
@@ -431,10 +430,10 @@ mod tests {
             entry("z", Kind::Folder, 0),
         ];
         let mut order = Order::default();
-        order.choose(SortBy::Size);
+        order.choose(Column::Size);
         order.sort(&mut entries, true);
         assert_eq!(entries.each_ref().map(|entry| entry.name.as_str()), ["z", "b", "a"]);
-        order.choose(SortBy::Size);
+        order.choose(Column::Size);
         order.sort(&mut entries, true);
         assert_eq!(entries.each_ref().map(|entry| entry.name.as_str()), ["z", "a", "b"]);
         Order::default().sort(&mut entries, false);
@@ -446,7 +445,8 @@ mod tests {
         assert_eq!(size_text(1), "1 byte");
         assert_eq!(size_text(999), "999 bytes");
         assert_eq!(size_text(1_250_000), "1.2 MB");
-        assert_eq!(permissions_text(0o100_754), "rwxr-xr--");
+        assert_eq!(permissions_text(0o100_754), "-rwxr-xr--");
+        assert_eq!(permissions_text(0o040_700), "drwx------");
         let at = |day: jiff::civil::Date| {
             day.at(9, 5, 0, 0)
                 .to_zoned_datetime(TimeZone::UTC)

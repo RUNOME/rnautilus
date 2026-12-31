@@ -35,8 +35,9 @@ use crate::{
     chrome::{self, PlaceEvent},
     dialogs::{ArchiveView, FileDialog, PasswordDialog},
     drives::DriveList,
-    entry::{Entry, TimeStyle, items_text, size_text},
+    entry::{Entry, Order, TimeStyle, items_text, size_text},
     files,
+    folder_looks::{FolderLook, FolderLooks},
     job::{Conflict, Finished, Job, Task, Transfer},
     loader::FolderWatch,
     places::{Device, Location, Place, places},
@@ -100,6 +101,7 @@ pub struct Files {
     watch: FolderWatch,
     thumbnails: Thumbnails,
     choices: Choices,
+    looks: FolderLooks,
     is_clock_24h: bool,
     /// The files with a star.
     starred: Vec<PathBuf>,
@@ -203,6 +205,7 @@ impl Files {
             thumbnails: Thumbnails::start(waker.clone())?,
             waker,
             choices,
+            looks: FolderLooks::load(),
             is_clock_24h: is_clock_24h(),
             starred: starred::starred().unwrap_or_else(|error| {
                 tracing::warn!(%error, "The files with a star are not known");
@@ -261,11 +264,31 @@ impl Files {
         }
         self.choices.save();
         for tab in &mut self.tabs {
-            tab.arrange(self.choices.arrangement());
+            tab.arrange(self.choices.arrangement(self.looks.of(&tab.location)));
             if before.effort() != self.choices.effort() {
                 tab.effort = self.choices.effort();
                 tab.reload();
             }
+        }
+    }
+
+    /// Returns how the files of the open tab are sorted.
+    fn order(&self) -> Order {
+        let look = self.looks.of(&self.tabs[self.selected].location);
+        self.choices.arrangement(look).order
+    }
+
+    /// Sorts the files of the open folder, which remembers that.
+    fn sort(&mut self, order: Order) {
+        self.change_look(|look| look.order = Some(order));
+    }
+
+    /// Changes how the open folder looks, in every tab that shows it.
+    fn change_look(&mut self, change: impl FnOnce(&mut FolderLook)) {
+        let location = self.tabs[self.selected].location.clone();
+        self.looks.change(&location, change);
+        for tab in &mut self.tabs {
+            tab.arrange(self.choices.arrangement(self.looks.of(&tab.location)));
         }
     }
 
@@ -337,7 +360,8 @@ impl Files {
             self.asking = Some(Asking::NoTrash(finished.without_trash));
         }
         let tab = self.tab();
-        let is_here = |path: &PathBuf| path.parent() == tab.location.folder();
+        let shown = tab.shown_folders();
+        let is_here = |path: &PathBuf| shown.iter().any(|folder| path.parent() == Some(folder));
         if finished.created.iter().any(is_here) {
             tab.select_new(&finished.created);
         }
@@ -548,7 +572,7 @@ impl Files {
         if let Some(place) = ui.tab_shortcut().filter(|place| *place < self.tabs.len()) {
             self.selected = place;
         }
-        for (modifiers, key, action) in SHORTCUTS {
+        for &(modifiers, key, action) in SHORTCUTS {
             while ui.shortcut(modifiers, key) {
                 self.act(action, ui);
             }
@@ -623,14 +647,20 @@ impl Files {
         self.show_toast(ui, style, rest);
         match event {
             Some(ViewEvent::Open) => self.act(Action::Open, ui),
-            Some(ViewEvent::Sort(by)) => self.change_choices(|choices| choices.order.choose(by)),
+            Some(ViewEvent::Sort(by)) => {
+                let mut order = self.order();
+                order.choose(by);
+                self.sort(order);
+            }
             Some(ViewEvent::FileMenu(at)) => self.open_menu(MenuKind::File, at),
             Some(ViewEvent::FolderMenu(at)) => self.open_menu(MenuKind::Folder, at),
             Some(ViewEvent::Dropped(to, files)) => self.take_dropped(to, files),
+            Some(ViewEvent::Rested(folder)) => self.tab().go_to(folder),
             Some(ViewEvent::Star(path)) => {
                 let has_star = self.starred.contains(&path);
                 self.star(&[path], !has_star);
             }
+            Some(ViewEvent::Toggle(folder)) => self.tab().toggle_folder(folder),
             None => return,
         }
         ui.refresh();
@@ -638,13 +668,16 @@ impl Files {
 
     fn view(&mut self, ui: &mut Ui, style: &Style, area: Rect) -> Option<ViewEvent> {
         let times = self.times();
+        let order = self.order();
         let tab = &mut self.tabs[self.selected];
+        let own_look = self.looks.of(&tab.location);
         let look = view::Look {
             kind: self.choices.view,
             icon_px: self.choices.icon_px(self.choices.view),
-            order: self.choices.order,
+            order,
             starred: &self.starred,
             captions: &self.choices.captions,
+            columns: self.choices.columns_for(own_look),
             times,
             opens_with_one_click: self.choices.opens_with_one_click,
             has_thumbnails: self.choices.thumbnails.covers(tab.is_far),
@@ -719,7 +752,7 @@ impl Files {
 
     /// Shows other folders in the tabs on a disk or server, which cannot go while somebody looks at it.
     fn leave_device(&mut self, device: &Device) {
-        self.watch.watch(None);
+        self.watch.watch(&[]);
         let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         for tab in &mut self.tabs {
             if tab.location.folder().is_some_and(|folder| device.holds(folder)) {
@@ -762,7 +795,7 @@ impl Window for Files {
             self.tab().reload();
         }
         for tab in &mut self.tabs {
-            tab.update(self.choices.arrangement());
+            tab.update(self.choices.arrangement(self.looks.of(&tab.location)));
         }
         let has_dialog = self.dialog.is_some() || !self.locked.is_empty();
         let is_covered = self.menu.is_open() || has_dialog || self.asking.is_some();
@@ -772,13 +805,14 @@ impl Window for Files {
         ui.covered(is_asking, |ui| self.show_dialog(ui, &style));
         self.ask(ui, &style);
         let folder = match &self.tab().location {
-            Location::Folder(folder) => Some(folder.clone()),
             Location::Trash => trash::watched_folder(),
             Location::Recent => list_folder(recent::recent_list()),
             Location::Starred => list_folder(starred::starred_list()),
-            Location::Network => None,
+            Location::Folder(_) | Location::Network => None,
         };
-        self.watch.watch(folder);
+        let mut folders = self.tab().shown_folders();
+        folders.extend(folder);
+        self.watch.watch(&folders);
     }
 
     fn is_running(&mut self) -> bool {

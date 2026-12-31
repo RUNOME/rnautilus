@@ -1,14 +1,13 @@
 //! What the user chose for all windows, which stays for the next start.
 
-use std::{fs, io, path::PathBuf};
-
-use rtk::file_apps::config_home;
 use serde::{Deserialize, Serialize};
-use tracing::warn;
 
 use crate::{
     archive::Level,
+    columns::{Column, Columns},
+    config,
     entry::{Arrangement, Order},
+    folder_looks::FolderLook,
     loader::Effort,
     view::ViewKind,
 };
@@ -80,6 +79,20 @@ impl Caption {
         (Self::Permissions, "Permissions"),
     ];
 
+    /// Returns what the list calls the same thing.
+    pub fn column(self) -> Option<Column> {
+        match self {
+            Self::None => None,
+            Self::Size => Some(Column::Size),
+            Self::Kind => Some(Column::Kind),
+            Self::Modified => Some(Column::Modified),
+            Self::Accessed => Some(Column::Accessed),
+            Self::Created => Some(Column::Created),
+            Self::Owner => Some(Column::Owner),
+            Self::Permissions => Some(Column::Permissions),
+        }
+    }
+
     pub fn name(self) -> &'static str {
         let own = Self::ALL.iter().find(|(caption, _)| *caption == self);
         own.map_or("", |(_, name)| name)
@@ -96,6 +109,8 @@ pub struct Choices {
     pub row_icon_size: usize,
     pub shows_hidden: bool,
     pub has_folders_first: bool,
+    /// Whether folders open inside the list.
+    pub has_tree: bool,
     pub opens_with_one_click: bool,
     pub can_link: bool,
     pub can_delete: bool,
@@ -104,6 +119,7 @@ pub struct Choices {
     pub counts: Reach,
     pub has_exact_times: bool,
     pub captions: [Caption; CAPTION_COUNT],
+    pub columns: Columns,
     /// The ending of the kind of archive that was made last.
     pub archive_ending: String,
     pub archive_level: Level,
@@ -118,6 +134,7 @@ impl Default for Choices {
             row_icon_size: USUAL_ROW_ICON_SIZE,
             shows_hidden: false,
             has_folders_first: false,
+            has_tree: false,
             opens_with_one_click: false,
             can_link: false,
             can_delete: false,
@@ -126,26 +143,26 @@ impl Default for Choices {
             counts: Reach::default(),
             has_exact_times: false,
             captions: [Caption::None; CAPTION_COUNT],
+            columns: Columns::default(),
             archive_ending: ".zip".to_owned(),
             archive_level: Level::default(),
         }
     }
 }
 
-fn file() -> io::Result<PathBuf> {
-    let folder = config_home().map(|home| home.join("runome"));
-    folder
-        .map(|folder| folder.join(FILE_NAME))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the user has no home folder"))
-}
-
 impl Choices {
-    pub fn arrangement(&self) -> Arrangement {
+    /// Returns which files are shown and how they are sorted, in a folder that may have its own look.
+    pub fn arrangement(&self, look: Option<&FolderLook>) -> Arrangement {
         Arrangement {
-            order: self.order,
+            order: look.and_then(|look| look.order).unwrap_or(self.order),
             shows_hidden: self.shows_hidden,
             has_folders_first: self.has_folders_first,
+            is_tree: self.has_tree && self.view == ViewKind::List,
         }
+    }
+
+    pub fn columns_for<'a>(&'a self, look: Option<&'a FolderLook>) -> &'a Columns {
+        look.and_then(|look| look.columns.as_ref()).unwrap_or(&self.columns)
     }
 
     pub fn effort(&self) -> Effort {
@@ -155,36 +172,12 @@ impl Choices {
         }
     }
 
-    /// Reads the choices, which are the usual ones as long as the user made none.
     pub fn load() -> Self {
-        let text = match file().and_then(fs::read_to_string) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Self::default(),
-            Err(error) => {
-                warn!(%error, "The choices of the file manager cannot be read");
-                return Self::default();
-            }
-        };
-        toml::from_str(&text).unwrap_or_else(|error| {
-            warn!(%error, "The choices of the file manager are not understood");
-            Self::default()
-        })
-    }
-
-    fn write(&self) -> io::Result<()> {
-        let file = file()?;
-        if let Some(folder) = file.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        let new_file = file.with_extension("toml.new");
-        fs::write(&new_file, toml::to_string(self).map_err(io::Error::other)?)?;
-        fs::rename(new_file, file)
+        config::load(FILE_NAME)
     }
 
     pub fn save(&self) {
-        if let Err(error) = self.write() {
-            warn!(%error, "The choices of the file manager count only for this window");
-        }
+        config::save(FILE_NAME, self);
     }
 
     /// Returns the position of the used icon size with the list it is in.
@@ -232,7 +225,6 @@ impl Choices {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entry::SortBy;
 
     #[test]
     fn choices_come_back_and_missing_ones_are_the_usual() {
@@ -243,7 +235,7 @@ mod tests {
             captions: [Caption::Size, Caption::None, Caption::Owner],
             ..Choices::default()
         };
-        chosen.order.by = SortBy::Modified;
+        chosen.order.by = Column::Modified;
         let text = toml::to_string(&chosen).expect("the choices have a form");
         assert_eq!(toml::from_str::<Choices>(&text), Ok(chosen));
         assert_eq!(toml::from_str::<Choices>(""), Ok(Choices::default()));
