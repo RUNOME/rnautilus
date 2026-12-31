@@ -173,7 +173,12 @@ impl Files {
             MenuItem::Line,
             MenuItem::Heading("Sort"),
         ];
-        items.extend(SORTINGS.into_iter().map(|(label, by, is_reversed)| {
+        let own = match self.tabs[self.selected].location {
+            Location::Recent => Some(("Last Used", Column::Recency, false)),
+            Location::Trash => Some(("Last Trashed", Column::TrashedOn, false)),
+            Location::Folder(_) | Location::Starred | Location::Network => None,
+        };
+        items.extend(own.into_iter().chain(SORTINGS).map(|(label, by, is_reversed)| {
             let is_used = order.by == by && order.is_reversed == is_reversed;
             MenuItem::new(label, "", Action::SortBy(by, is_reversed)).choice(is_used)
         }));

@@ -132,6 +132,8 @@ pub struct Entry {
     pub mode: u32,
     pub user_id: u32,
     pub group_id: u32,
+    /// When the file came into the trash or was used, in the lists of such files.
+    pub listed_at: Option<SystemTime>,
     /// Where the file came from if it is in the trash.
     pub trashed: Option<TrashItem>,
 }
@@ -175,6 +177,7 @@ impl Entry {
             mode,
             user_id: data.uid(),
             group_id: data.gid(),
+            listed_at: None,
             trashed: None,
             path,
         })
@@ -422,6 +425,7 @@ mod tests {
             mode: 0,
             user_id: 0,
             group_id: 0,
+            listed_at: None,
             trashed: None,
         };
         let mut entries = [

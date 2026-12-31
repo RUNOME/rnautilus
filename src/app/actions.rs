@@ -19,8 +19,11 @@ use crate::{
     archive::Format,
     bookmarks::{self, Target},
     chrome,
-    columns::Column,
-    dialogs::{Captions, CompressDialog, NameDialog, OpenWith, Preferences, Properties, RenameMany, VisibleColumns},
+    columns::{Column, Columns},
+    dialogs::{
+        Captions, ColumnReach, CompressDialog, NameDialog, OpenWith, Preferences, Properties, RenameMany,
+        VisibleColumns,
+    },
     entry::{Entry, Order},
     job::Task,
     launch,
@@ -621,10 +624,15 @@ impl Files {
         match action {
             Action::Captions => self.open_dialog(Captions::new(self.choices.clone())),
             Action::VisibleColumns => {
-                let look = self.looks.of(&self.tabs[self.selected].location);
-                let is_own = look.is_some_and(|look| look.columns.is_some());
-                let columns = self.choices.columns_for(look).clone();
-                self.open_dialog(VisibleColumns::new(columns, is_own));
+                let location = &self.tabs[self.selected].location;
+                let look = self.looks.of(location);
+                let columns = self.choices.columns_for(&look).clone();
+                let reach = match Columns::usual_in(location) {
+                    Some(_) => ColumnReach::ThisPlace,
+                    None if look.columns.is_some() => ColumnReach::ThisFolder,
+                    None => ColumnReach::Everywhere,
+                };
+                self.open_dialog(VisibleColumns::new(columns, reach));
             }
             Action::Preferences => self.open_dialog(Preferences::new(self.choices.clone())),
             Action::Shortcuts => self.open_dialog(ShortcutSheet::default()),

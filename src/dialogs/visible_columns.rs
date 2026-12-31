@@ -11,10 +11,18 @@ const ROOM: SheetRoom = SheetRoom {
     margin: 12.0,
 };
 
+/// Where the chosen columns count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnReach {
+    Everywhere,
+    ThisFolder,
+    /// Only here, since other places do not know the same about their files.
+    ThisPlace,
+}
+
 pub struct VisibleColumns {
     columns: Columns,
-    /// Whether the columns count only for the open folder.
-    is_own: bool,
+    reach: ColumnReach,
     dialog: Dialog,
     /// The column that is moved from a menu, with the menu.
     moving: Option<(Column, Chooser)>,
@@ -36,10 +44,10 @@ fn titled(title: &str) -> RowContent<'_> {
 }
 
 impl VisibleColumns {
-    pub fn new(columns: Columns, is_own: bool) -> Self {
+    pub fn new(columns: Columns, reach: ColumnReach) -> Self {
         Self {
             columns,
-            is_own,
+            reach,
             dialog: Dialog::default(),
             moving: None,
         }
@@ -74,9 +82,23 @@ impl VisibleColumns {
         {
             wanted.moved = Some((column, place));
         }
-        page.group("", 1);
-        self.is_own ^= page.switch(titled("Only Apply to Current Folder"), self.is_own);
+        self.show_reach(page);
         wanted
+    }
+
+    fn show_reach(&mut self, page: &mut Page) {
+        if self.reach == ColumnReach::ThisPlace {
+            return;
+        }
+        page.group("", 1);
+        let is_own = self.reach == ColumnReach::ThisFolder;
+        if page.switch(titled("Only Apply to Current Folder"), is_own) {
+            self.reach = if is_own {
+                ColumnReach::Everywhere
+            } else {
+                ColumnReach::ThisFolder
+            };
+        }
     }
 
     /// Returns whether the user moved a column with the menu.
@@ -110,7 +132,7 @@ impl FileDialog for VisibleColumns {
             start: None,
             end: None,
         };
-        let was_own = self.is_own;
+        let old_reach = self.reach;
         let mut dialog = std::mem::take(&mut self.dialog);
         let (wanted, event) = ui.covered(self.moving.is_some(), |ui| {
             dialog.show_sheet(ui, style, bar, |page| self.show_rows(page))
@@ -127,9 +149,10 @@ impl FileDialog for VisibleColumns {
             self.columns.move_to(column, place);
         }
         let is_moved = self.show_moves(ui, style) || wanted.moved.is_some();
-        if is_moved || wanted.toggled.is_some() || self.is_own != was_own {
+        if is_moved || wanted.toggled.is_some() || self.reach != old_reach {
             ui.refresh();
-            return Some(Decision::Columns(self.columns.clone(), self.is_own));
+            let is_own = self.reach != ColumnReach::Everywhere;
+            return Some(Decision::Columns(self.columns.clone(), is_own));
         }
         (event? == SheetEvent::Closed).then_some(Decision::Closed)
     }

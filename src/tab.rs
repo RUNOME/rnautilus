@@ -291,10 +291,7 @@ impl Tab {
 
     /// Puts the files in order and leaves the hidden ones out.
     pub fn arrange(&mut self, arrangement: Arrangement) {
-        // The files used last stay in that order.
-        if self.location != Location::Recent {
-            arrangement.order.sort(&mut self.all, arrangement.has_folders_first);
-        }
+        arrangement.order.sort(&mut self.all, arrangement.has_folders_first);
         let is_shown = |entry: &&Entry| (arrangement.shows_hidden || !entry.is_hidden) && self.shown.contains(entry);
         let shown = self.all.iter().filter(is_shown).cloned();
         self.is_tree = arrangement.is_tree;

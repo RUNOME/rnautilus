@@ -276,7 +276,7 @@ impl Files {
         }
         self.choices.save();
         for tab in &mut self.tabs {
-            tab.arrange(self.choices.arrangement(self.looks.of(&tab.location)));
+            tab.arrange(self.choices.arrangement(&self.looks.of(&tab.location)));
             if before.effort() != self.choices.effort() {
                 tab.effort = self.choices.effort();
                 tab.reload();
@@ -287,7 +287,7 @@ impl Files {
     /// Returns how the files of the open tab are sorted.
     fn order(&self) -> Order {
         let look = self.looks.of(&self.tabs[self.selected].location);
-        self.choices.arrangement(look).order
+        self.choices.arrangement(&look).order
     }
 
     /// Sorts the files of the open folder, which remembers that.
@@ -300,7 +300,7 @@ impl Files {
         let location = self.tabs[self.selected].location.clone();
         self.looks.change(&location, change);
         for tab in &mut self.tabs {
-            tab.arrange(self.choices.arrangement(self.looks.of(&tab.location)));
+            tab.arrange(self.choices.arrangement(&self.looks.of(&tab.location)));
         }
     }
 
@@ -700,7 +700,7 @@ impl Files {
             order,
             starred: &self.starred,
             captions: &self.choices.captions,
-            columns: self.choices.columns_for(own_look),
+            columns: self.choices.columns_for(&own_look),
             times,
             opens_with_one_click: self.choices.opens_with_one_click,
             has_thumbnails: self.choices.thumbnails.covers(tab.is_far),
@@ -819,7 +819,7 @@ impl Window for Files {
             self.tab().reload();
         }
         for tab in &mut self.tabs {
-            tab.update(self.choices.arrangement(self.looks.of(&tab.location)));
+            tab.update(self.choices.arrangement(&self.looks.of(&tab.location)));
         }
         let has_dialog = self.dialog.is_some() || !self.locked.is_empty();
         let is_covered = self.menu.is_open() || has_dialog || self.asking.is_some();

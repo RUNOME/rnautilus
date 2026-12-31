@@ -29,6 +29,7 @@ use crate::{
     entry::TimeStyle,
     files,
     filter::Shown,
+    folder_looks::FolderLook,
     loader::FolderWatch,
     places::{Location, Place, places},
     servers::ServerList,
@@ -288,7 +289,8 @@ impl ChooserWindow {
         }
         if ui.shortcut(Modifiers::CTRL, Keysym::h) {
             self.choices.shows_hidden = !self.choices.shows_hidden;
-            self.tab.arrange(self.choices.arrangement(None));
+            self.tab
+                .arrange(self.choices.arrangement(&FolderLook::usual_in(&self.tab.location)));
         }
         if ui.shortcut(Modifiers::CTRL, Keysym::f) {
             chrome::toggle_search(ui, &mut self.tab, &mut self.search);
@@ -469,7 +471,8 @@ impl ChooserWindow {
             Some(Action::Reload) => self.tab.reload(),
             Some(Action::ShowHidden) => {
                 self.choices.shows_hidden = !self.choices.shows_hidden;
-                self.tab.arrange(self.choices.arrangement(None));
+                self.tab
+                    .arrange(self.choices.arrangement(&FolderLook::usual_in(&self.tab.location)));
             }
             None => {}
         }
@@ -514,7 +517,8 @@ impl ChooserWindow {
             Setting::Filter => {
                 self.request.filter = chosen;
                 self.tab.shown = shown_files(&self.request);
-                self.tab.arrange(self.choices.arrangement(None));
+                self.tab
+                    .arrange(self.choices.arrangement(&FolderLook::usual_in(&self.tab.location)));
             }
             Setting::Choice(index) => {
                 let choice = &mut self.request.choices[index];
@@ -569,7 +573,8 @@ impl ChooserWindow {
             Some(ViewEvent::Open) => self.open_selected(),
             Some(ViewEvent::Sort(by)) => {
                 self.choices.order.choose(by);
-                self.tab.arrange(self.choices.arrangement(None));
+                self.tab
+                    .arrange(self.choices.arrangement(&FolderLook::usual_in(&self.tab.location)));
             }
             Some(ViewEvent::Toggle(ref folder)) => self.tab.toggle_folder(folder.clone()),
             Some(ViewEvent::Rested(ref folder)) => self.tab.go_to(folder.clone()),
@@ -690,7 +695,8 @@ impl App for ChooserWindow {
             self.tab.reload();
         }
         self.follow_drives();
-        self.tab.update(self.choices.arrangement(None));
+        self.tab
+            .update(self.choices.arrangement(&FolderLook::usual_in(&self.tab.location)));
         let is_covered = self.menu.is_open() || self.new_folder.is_some() || self.replacing.is_some();
         ui.covered(is_covered, |ui| self.content(ui, &style));
         self.show_menu(ui, &style);

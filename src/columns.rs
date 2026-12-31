@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     entry::{Entry, TimeStyle, permissions_text},
     owners,
+    places::Location,
 };
 
 const SIZE_WIDTH: f32 = 84.0;
@@ -14,8 +15,9 @@ const KIND_WIDTH: f32 = 104.0;
 const PERSON_WIDTH: f32 = 96.0;
 const PERMISSIONS_WIDTH: f32 = 108.0;
 const EXACT_TIME_WIDTH: f32 = 176.0;
-const TIME_WIDTH: f32 = 132.0;
+const TIME_WIDTH: f32 = 148.0;
 const DETAILED_KIND_WIDTH: f32 = 216.0;
+const ORIGIN_WIDTH: f32 = 216.0;
 
 /// Something a list shows about files, which they can be sorted by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -32,6 +34,17 @@ pub enum Column {
     Accessed,
     Created,
     DetailedKind,
+    /// When a file in the list of recent ones was used.
+    Recency,
+    TrashedOn,
+    /// The folder that a file in the trash comes from.
+    Origin,
+}
+
+/// Returns the folder that a file in the trash comes from.
+fn origin_text(entry: &Entry) -> String {
+    let folder = entry.trashed.as_ref().and_then(|item| item.origin.parent());
+    folder.map(|folder| folder.display().to_string()).unwrap_or_default()
 }
 
 impl Column {
@@ -60,6 +73,9 @@ impl Column {
             Self::Accessed => "Accessed",
             Self::Created => "Created",
             Self::DetailedKind => "Detailed Type",
+            Self::Recency => "Recency",
+            Self::TrashedOn => "Trashed On",
+            Self::Origin => "Original Location",
         }
     }
 
@@ -75,6 +91,8 @@ impl Column {
             Self::Accessed => times.text(entry.accessed_at),
             Self::Created => times.text(entry.created_at),
             Self::DetailedKind => entry.detailed_kind(),
+            Self::Recency | Self::TrashedOn => times.text(entry.listed_at),
+            Self::Origin => origin_text(entry),
         }
     }
 
@@ -85,15 +103,24 @@ impl Column {
             Self::Kind => KIND_WIDTH,
             Self::Owner | Self::Group => PERSON_WIDTH,
             Self::Permissions => PERMISSIONS_WIDTH,
-            Self::Modified | Self::Accessed | Self::Created if times.is_exact => EXACT_TIME_WIDTH,
-            Self::Modified | Self::Accessed | Self::Created => TIME_WIDTH,
+            Self::Modified | Self::Accessed | Self::Created | Self::Recency | Self::TrashedOn => {
+                if times.is_exact {
+                    EXACT_TIME_WIDTH
+                } else {
+                    TIME_WIDTH
+                }
+            }
             Self::DetailedKind => DETAILED_KIND_WIDTH,
+            Self::Origin => ORIGIN_WIDTH,
         }
     }
 
     /// Returns whether the largest come first, since a user looks for new and large files.
     pub fn starts_with_largest(self) -> bool {
-        matches!(self, Self::Size | Self::Modified | Self::Accessed | Self::Created)
+        matches!(
+            self,
+            Self::Size | Self::Modified | Self::Accessed | Self::Created | Self::Recency | Self::TrashedOn
+        )
     }
 
     pub fn compare(self, a: &Entry, b: &Entry) -> Ordering {
@@ -108,6 +135,8 @@ impl Column {
             Self::Accessed => b.accessed_at.cmp(&a.accessed_at),
             Self::Created => b.created_at.cmp(&a.created_at),
             Self::DetailedKind => a.detailed_kind().cmp(&b.detailed_kind()),
+            Self::Recency | Self::TrashedOn => b.listed_at.cmp(&a.listed_at),
+            Self::Origin => origin_text(a).cmp(&origin_text(b)),
         }
     }
 }
@@ -130,6 +159,21 @@ impl Default for Columns {
 }
 
 impl Columns {
+    /// Returns the columns of a place that knows more about its files than a folder.
+    pub fn usual_in(location: &Location) -> Option<Self> {
+        let own: &[Column] = match location {
+            Location::Recent => &[Column::Recency],
+            // The wide column comes last, because the last one goes first in a small window.
+            Location::Trash => &[Column::TrashedOn, Column::Origin],
+            Location::Folder(_) | Location::Starred | Location::Network => return None,
+        };
+        let (size, others) = Column::OPTIONAL.split_first()?;
+        Some(Self {
+            order: [std::slice::from_ref(size), own, others].concat(),
+            shown: [std::slice::from_ref(size), own].concat(),
+        })
+    }
+
     /// Returns every column with whether it is shown.
     pub fn all(&self) -> Vec<(Column, bool)> {
         let mut columns: Vec<Column> = Vec::new();
@@ -181,6 +225,16 @@ mod tests {
         assert_eq!(columns.shown().collect::<Vec<_>>(), [Column::Modified, Column::Kind]);
         columns.move_to(Column::Kind, 0);
         assert_eq!(columns.shown().collect::<Vec<_>>(), [Column::Kind, Column::Modified]);
+    }
+
+    #[test]
+    fn recent_and_deleted_files_have_columns_of_their_own() {
+        let shown = |location| Columns::usual_in(&location).map(|columns| columns.shown().collect::<Vec<_>>());
+        assert_eq!(shown(Location::Recent), Some(vec![Column::Size, Column::Recency]));
+        let in_trash = vec![Column::Size, Column::TrashedOn, Column::Origin];
+        assert_eq!(shown(Location::Trash), Some(in_trash));
+        assert_eq!(shown(Location::Starred), None);
+        assert_eq!(Columns::default().all().len(), Column::OPTIONAL.len());
     }
 
     #[test]

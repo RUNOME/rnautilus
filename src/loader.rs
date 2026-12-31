@@ -11,9 +11,10 @@ use std::{
         mpsc::{Receiver, Sender, channel},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
+use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 use rtk::{recent, window::Waker};
 use rustix::fs::{
     inotify::{self, CreateFlags, Reader, WatchFlags},
@@ -83,6 +84,12 @@ pub struct Loader {
     results: Receiver<(u64, Listing)>,
 }
 
+/// Returns the moment of a time on the clock of this computer.
+fn system_time(time: DateTime) -> Option<SystemTime> {
+    let moment = TimeZone::system().to_timestamp(time).ok()?;
+    moment.try_into().ok()
+}
+
 fn trashed_entries() -> Vec<Entry> {
     let items = trash::list().into_iter();
     items
@@ -91,6 +98,7 @@ fn trashed_entries() -> Vec<Entry> {
             let name = item.origin.file_name()?;
             entry.name = name.to_string_lossy().into_owned();
             entry.is_hidden = false;
+            entry.listed_at = item.deleted_at.and_then(system_time);
             entry.trashed = Some(item);
             Some(entry)
         })
@@ -100,6 +108,16 @@ fn trashed_entries() -> Vec<Entry> {
 /// Reads the files of a list that still exist and are looked for.
 fn known_entries(files: Vec<PathBuf>, finder: &Finder) -> Vec<Entry> {
     let entries = files.into_iter().filter_map(|file| Entry::read(file).ok());
+    entries.filter(|entry| finder.finds(entry)).take(MAX_HITS).collect()
+}
+
+/// Reads the files that were used last and are looked for.
+fn recent_entries(files: Vec<(Timestamp, PathBuf)>, finder: &Finder) -> Vec<Entry> {
+    let entries = files.into_iter().filter_map(|(used_at, file)| {
+        let mut entry = Entry::read(file).ok()?;
+        entry.listed_at = used_at.try_into().ok();
+        Some(entry)
+    });
     entries.filter(|entry| finder.finds(entry)).take(MAX_HITS).collect()
 }
 
@@ -143,8 +161,8 @@ fn load(wanted: &Wanted, is_wanted: &dyn Fn() -> bool) -> Result<Vec<Entry>, Str
             entries.retain(|entry| finder.finds(entry));
             Ok(entries)
         }
-        Location::Recent => recent::recent()
-            .map(|files| known_entries(files, &finder))
+        Location::Recent => recent::recent_with_times()
+            .map(|files| recent_entries(files, &finder))
             .map_err(|error| reason(&error)),
         Location::Starred => starred::starred()
             .map(|files| known_entries(files, &finder))

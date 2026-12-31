@@ -4,7 +4,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{columns::Columns, config, entry::Order, places::Location};
+use crate::{
+    columns::{Column, Columns},
+    config,
+    entry::Order,
+    places::Location,
+};
 
 const FILE_NAME: &str = "folders.toml";
 
@@ -14,6 +19,22 @@ const FILE_NAME: &str = "folders.toml";
 pub struct FolderLook {
     pub order: Option<Order>,
     pub columns: Option<Columns>,
+}
+
+impl FolderLook {
+    /// Returns how a place looks as long as the user changes nothing there.
+    pub fn usual_in(location: &Location) -> Self {
+        let by = match location {
+            Location::Recent => Some(Column::Recency),
+            Location::Trash => Some(Column::TrashedOn),
+            Location::Folder(_) | Location::Starred | Location::Network => None,
+        };
+        let newest_first = |by| Order { by, is_reversed: false };
+        Self {
+            order: by.map(newest_first),
+            columns: Columns::usual_in(location),
+        }
+    }
 }
 
 /// The looks of all folders that have their own.
@@ -33,8 +54,15 @@ impl FolderLooks {
         config::load(FILE_NAME)
     }
 
-    pub fn of(&self, location: &Location) -> Option<&FolderLook> {
-        self.0.get(&key(location))
+    pub fn of(&self, location: &Location) -> FolderLook {
+        let usual = FolderLook::usual_in(location);
+        match self.0.get(&key(location)).cloned() {
+            Some(own) => FolderLook {
+                order: own.order.or(usual.order),
+                columns: own.columns.or(usual.columns),
+            },
+            None => usual,
+        }
     }
 
     /// Changes how a folder looks.
@@ -53,7 +81,6 @@ impl FolderLooks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::columns::Column;
 
     #[test]
     fn the_look_of_a_folder_survives_in_its_file() {

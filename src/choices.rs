@@ -152,17 +152,17 @@ impl Default for Choices {
 
 impl Choices {
     /// Returns which files are shown and how they are sorted, in a folder that may have its own look.
-    pub fn arrangement(&self, look: Option<&FolderLook>) -> Arrangement {
+    pub fn arrangement(&self, look: &FolderLook) -> Arrangement {
         Arrangement {
-            order: look.and_then(|look| look.order).unwrap_or(self.order),
+            order: look.order.unwrap_or(self.order),
             shows_hidden: self.shows_hidden,
             has_folders_first: self.has_folders_first,
             is_tree: self.has_tree && self.view == ViewKind::List,
         }
     }
 
-    pub fn columns_for<'a>(&'a self, look: Option<&'a FolderLook>) -> &'a Columns {
-        look.and_then(|look| look.columns.as_ref()).unwrap_or(&self.columns)
+    pub fn columns_for<'a>(&'a self, look: &'a FolderLook) -> &'a Columns {
+        look.columns.as_ref().unwrap_or(&self.columns)
     }
 
     pub fn effort(&self) -> Effort {

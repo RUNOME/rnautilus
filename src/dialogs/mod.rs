@@ -27,7 +27,7 @@ pub use preferences::Preferences;
 pub use properties::Properties;
 pub use rename_many::RenameMany;
 pub use server::{LoginDialog, Protocols, TrustDialog};
-pub use visible_columns::VisibleColumns;
+pub use visible_columns::{ColumnReach, VisibleColumns};
 
 use crate::{
     archive::{Password, Recipe},
