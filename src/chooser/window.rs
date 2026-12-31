@@ -296,6 +296,9 @@ impl ChooserWindow {
         if ui.shortcut(Modifiers::CTRL_SHIFT, Keysym::n) {
             self.new_folder = Some(NameDialog::new_folder(self.folder().to_owned()));
         }
+        if let Some(letters) = ui.take_typed_text() {
+            chrome::search_typed(ui, &mut self.tab, &mut self.search, &letters);
+        }
     }
 
     fn header(&mut self, ui: &mut Ui, style: &Style, area: Rect) -> Rect {

@@ -402,6 +402,17 @@ pub fn toggle_search(ui: &mut Ui, tab: &mut Tab, field: &mut TextField) {
     }
 }
 
+/// Puts typed letters at the end of what the search looks for.
+pub fn search_typed(ui: &mut Ui, tab: &mut Tab, field: &mut TextField, letters: &str) {
+    tab.change_search(|query| query.text.push_str(letters));
+    let text = tab.search.as_ref().map(|query| query.text.clone()).unwrap_or_default();
+    let end = text.len();
+    field.set_text(text);
+    field.select(end, end);
+    focus_search(ui);
+    ui.refresh();
+}
+
 pub fn focus_search(ui: &mut Ui) {
     ui.focus(Id::new(SEARCH_FIELD));
 }

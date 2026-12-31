@@ -490,9 +490,13 @@ impl Files {
     /// Lets the user type a path, starting with the one of the open folder.
     fn type_path(&mut self, ui: &mut Ui) {
         let tab = &mut self.tabs[self.selected];
-        tab.set_search(None);
         let folder = tab.location.folder().map(|folder| folder.display().to_string());
         let text = folder.map_or_else(|| "/".to_owned(), |folder| format!("{}/", folder.trim_end_matches('/')));
+        self.go_on_typing_path(ui, text);
+    }
+
+    fn go_on_typing_path(&mut self, ui: &mut Ui, text: String) {
+        self.tabs[self.selected].set_search(None);
         let mut field = TextField::default();
         let end = text.len();
         field.set_text(text);
@@ -580,6 +584,13 @@ impl Files {
         if ui.shortcut(Modifiers::NONE, Keysym::Escape) {
             self.tab().set_search(None);
             self.tab().clear_selection();
+        }
+        if let Some(letters) = ui.take_typed_text() {
+            if letters.starts_with(['/', '~']) {
+                self.go_on_typing_path(ui, letters);
+            } else {
+                chrome::search_typed(ui, &mut self.tabs[self.selected], &mut self.search, &letters);
+            }
         }
     }
 
