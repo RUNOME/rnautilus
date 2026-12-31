@@ -1,4 +1,4 @@
 [D-BUS Service]
 Name=org.freedesktop.impl.portal.desktop.rnautilus
-Exec=/bin/false
+Exec=/usr/bin/rnautilus --portal
 SystemdService=rnautilus-portal.service
