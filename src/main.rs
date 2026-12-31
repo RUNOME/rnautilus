@@ -12,6 +12,7 @@ mod dialogs;
 mod drives;
 mod entry;
 mod file_manager;
+mod file_search;
 mod files;
 mod filter;
 mod folder_looks;
@@ -91,6 +92,10 @@ const PORTAL_OPTION: &str = "--portal";
 /// Follows the settings for old files.
 const TIDY_OPTION: &str = "--tidy";
 const EMPTY_TRASH_OPTION: &str = "--empty-trash";
+/// Answers the search of the overview.
+const SEARCH_PROVIDER_OPTION: &str = "--search-provider";
+/// Looks for files in a new window.
+const SEARCH_OPTION: &str = "--search";
 /// Shows the window for one such request, which comes from the input.
 const CHOOSER_OPTION: &str = "--choose";
 
@@ -103,6 +108,8 @@ fn main() -> ExitCode {
     let result = match env::args_os().nth(1) {
         Some(option) if option == PORTAL_OPTION => portal::run(),
         Some(option) if option == CHOOSER_OPTION => chooser::run(),
+        Some(option) if option == SEARCH_PROVIDER_OPTION => file_search::serve(),
+        Some(option) if option == SEARCH_OPTION => show_search(env::args().skip(2).collect::<Vec<_>>().join(" ")),
         Some(option) if option == TIDY_OPTION => tidy::tidy(),
         Some(option) if option == EMPTY_TRASH_OPTION => tidy::empty_trash(),
         Some(option) if option == SELECT_OPTION => show_selected(env::args_os().skip(2).map(PathBuf::from)),
@@ -117,11 +124,23 @@ fn main() -> ExitCode {
     }
 }
 
+fn home() -> Location {
+    Location::Folder(env::home_dir().unwrap_or_else(|| PathBuf::from("/")))
+}
+
+fn show_search(text: String) -> Result<(), Box<dyn std::error::Error>> {
+    run(WINDOW, |waker| {
+        let mut window = Files::new(waker, vec![home()], None)?;
+        window.search_for(text);
+        Ok::<_, io::Error>(window)
+    })?;
+    Ok(())
+}
+
 fn show_files() -> Result<(), Box<dyn std::error::Error>> {
     let mut locations: Vec<Location> = env::args_os().skip(1).map(location_from).collect();
     if locations.is_empty() {
-        let home = env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        locations.push(Location::Folder(home));
+        locations.push(home());
     }
     let archive = locations.iter_mut().find_map(take_archive);
     run(WINDOW, |waker| Files::new(waker, locations, archive))?;

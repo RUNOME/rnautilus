@@ -11,7 +11,9 @@ files="\
 644 data/org.runome.Nautilus.svg /usr/share/icons/hicolor/scalable/apps/org.runome.Nautilus.svg
 644 data/rnautilus-portal.service /usr/lib/systemd/user/rnautilus-portal.service
 644 data/org.freedesktop.impl.portal.desktop.rnautilus.service /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.rnautilus.service
-644 data/rnautilus.portal /usr/share/xdg-desktop-portal/portals/rnautilus.portal"
+644 data/rnautilus.portal /usr/share/xdg-desktop-portal/portals/rnautilus.portal
+644 data/org.runome.Nautilus.SearchProvider.service /usr/share/dbus-1/services/org.runome.Nautilus.SearchProvider.service
+644 data/org.runome.Nautilus.search-provider.ini /usr/share/runome-shell/search-providers/org.runome.Nautilus.search-provider.ini"
 
 case ${1:-install} in
 install)

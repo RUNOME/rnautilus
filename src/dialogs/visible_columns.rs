@@ -53,7 +53,7 @@ impl VisibleColumns {
         page.group("", columns.len() + 1);
         page.unmovable_row(titled(Column::Name.title()));
         for (column, is_shown) in &columns {
-            let row = page.movable_switch(titled(column.title()), *is_shown);
+            let row = page.movable_switch(column.title(), titled(column.title()), *is_shown);
             if row.is_flipped {
                 wanted.toggled = Some(*column);
             }

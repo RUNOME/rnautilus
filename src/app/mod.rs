@@ -41,6 +41,7 @@ use crate::{
     job::{Conflict, Finished, Job, Task, Transfer},
     loader::FolderWatch,
     places::{Device, Location, Place, places},
+    query::Query,
     servers::ServerList,
     starred,
     tab::Tab,
@@ -242,6 +243,17 @@ impl Files {
         for (tab, files) in self.tabs.iter_mut().zip(files) {
             tab.select_new(files);
         }
+    }
+
+    /// Starts with a search below the open folder.
+    pub fn search_for(&mut self, text: String) {
+        let end = text.len();
+        self.search.set_text(text.clone());
+        self.search.select(end, end);
+        self.tabs[self.selected].set_search(Some(Query {
+            text,
+            ..Query::default()
+        }));
     }
 
     fn tab(&mut self) -> &mut Tab {
