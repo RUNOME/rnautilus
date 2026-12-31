@@ -99,6 +99,19 @@ const SEARCH_OPTION: &str = "--search";
 /// Shows the window for one such request, which comes from the input.
 const CHOOSER_OPTION: &str = "--choose";
 
+const HELP_OPTION: &str = "--help";
+const HELP: &str = "rnautilus, the file manager of the RUNOME desktop
+
+Usage: rnautilus [FOLDER | ARCHIVE | ADDRESS]...
+       rnautilus --select FILE...
+       rnautilus --search TEXT
+
+  --select       Show the folder of the files with the files selected
+  --search       Look for files in a new window
+  --tidy         Delete old files from the trash as the settings say
+  --empty-trash  Delete everything in the trash
+  --help         Show this text";
+
 fn main() -> ExitCode {
     let filter = EnvFilter::try_from_env("RUNOME_LOG").unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt()
@@ -106,6 +119,10 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
     let result = match env::args_os().nth(1) {
+        Some(option) if option == HELP_OPTION => {
+            println!("{HELP}");
+            Ok(())
+        }
         Some(option) if option == PORTAL_OPTION => portal::run(),
         Some(option) if option == CHOOSER_OPTION => chooser::run(),
         Some(option) if option == SEARCH_PROVIDER_OPTION => file_search::serve(),

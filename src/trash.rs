@@ -13,7 +13,7 @@ use std::{
 
 use jiff::civil::DateTime;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, percent_encode};
-use rtk::icons::data_folders;
+use rtk::folders::data_folders;
 use rustix::process::geteuid;
 
 use crate::{files, places::mounted_folders};
