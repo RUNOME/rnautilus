@@ -17,7 +17,7 @@ use crate::{
     archive::{self, Failure, Password, Recipe},
     files::{self, Watcher},
     permissions,
-    trash::{self, TrashItem},
+    trash::{self, PutError, TrashItem},
 };
 
 /// What happens when a name is taken at the new place.
@@ -26,6 +26,8 @@ pub enum Conflict {
     KeepBoth,
     /// The old file goes to the trash.
     Replace,
+    /// The old file is deleted, where there is no trash.
+    ReplaceForGood,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,6 +94,8 @@ pub struct Finished {
     pub notice: Option<String>,
     /// Archives that need a password, with their target and whether the one they got was wrong.
     pub locked: Vec<(PathBuf, PathBuf, bool)>,
+    /// Files that can only be deleted for good.
+    pub without_trash: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -179,14 +183,21 @@ impl Transfer {
         }
         let name = file.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let mut target = self.to.join(name);
+        let mut replaced = None;
         if target.symlink_metadata().is_ok() {
-            if conflict == Conflict::Replace && !is_here {
+            if conflict != Conflict::KeepBoth && !is_here {
                 // The folder that holds the file must not go to the trash with it.
                 if files::is_inside(&target, file) {
                     let reason = "it would replace the folder it is in";
                     return Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
                 }
-                trash::put(&target)?;
+                if conflict == Conflict::Replace {
+                    trash::put(&target)?;
+                } else {
+                    // The old file goes only once the new one is complete.
+                    replaced = Some(target);
+                    target = files::free_path(&self.to, &name.to_string_lossy());
+                }
             } else {
                 target = files::free_path(&self.to, &name.to_string_lossy());
             }
@@ -195,6 +206,11 @@ impl Transfer {
             files::move_to(file, &target, watcher)?;
         } else {
             files::copy(file, &target, watcher)?;
+        }
+        if let Some(old) = replaced {
+            files::delete(&old)?;
+            files::rename_new(&target, &old)?;
+            target = old;
         }
         Ok(Some(target))
     }
@@ -278,6 +294,7 @@ impl Worker {
             created,
             locked,
             notice: None,
+            ..Finished::default()
         }
     }
 
@@ -367,8 +384,13 @@ impl Worker {
 
     fn trash(&mut self, paths: &[PathBuf]) -> Finished {
         let mut items = Vec::new();
+        let mut without_trash = Vec::new();
         let problems = self.each(paths, PathBuf::as_path, |_, path| {
-            items.push(trash::put(path)?);
+            match trash::put(path) {
+                Ok(item) => items.push(item),
+                Err(PutError::NoTrash) => without_trash.push(path.clone()),
+                Err(PutError::Failed(error)) => return Err(error),
+            }
             Ok(())
         });
         let notice = match &items[..] {
@@ -383,6 +405,7 @@ impl Worker {
             problems,
             undo: (!items.is_empty()).then_some(Task::Restore(items)),
             notice,
+            without_trash,
             ..Finished::default()
         }
     }
@@ -524,6 +547,25 @@ mod tests {
         let made = work.carry(&file, Conflict::KeepBoth, &mut Free).expect("there is room");
         assert_eq!(made, Some(sub.join("a (2).txt")));
         assert_eq!(fs::read_to_string(sub.join("a.txt")).expect("the file exists"), "old");
+    }
+
+    #[test]
+    fn an_old_file_without_a_trash_goes_only_when_the_new_one_is_there() {
+        let folder = TestFolder::new("job-for-good");
+        let sub = folder.path().join("sub");
+        fs::create_dir(&sub).expect("the folder is writable");
+        fs::write(sub.join("a.txt"), "old").expect("the folder is writable");
+        let (file, target) = (folder.path().join("a.txt"), sub.join("a.txt"));
+        let work = transfer(&file, &sub, false);
+        assert!(work.carry(&file, Conflict::ReplaceForGood, &mut Free).is_err());
+        assert_eq!(fs::read_to_string(&target).expect("the old file is still there"), "old");
+        folder.file("a.txt", "new");
+        let made = work
+            .carry(&file, Conflict::ReplaceForGood, &mut Free)
+            .expect("there is room");
+        assert_eq!(made.as_ref(), Some(&target));
+        assert_eq!(fs::read_to_string(&target).expect("the file exists"), "new");
+        assert_eq!(fs::read_dir(&sub).expect("the folder exists").count(), 1);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rlibadwaita::widgets::{FieldEvent, HeaderBar, ScrollArea, Style, TextField, flat_button, symbol_button};
+use rlibadwaita::widgets::{FieldEvent, HeaderBar, MenuItem, ScrollArea, Style, TextField, flat_button, symbol_button};
 use rtk::{
     Align, Color, Point, Rect, Size,
     reader::PartKind,
@@ -12,7 +12,9 @@ use runome_settings_daemon::client::drives::Drive;
 
 use crate::{
     job::Job,
-    places::{Location, Place},
+    places::{Device, Location, Place},
+    query::{Age, Group, Narrowing, Query},
+    servers::connection_name,
     tab::{Step, Tab},
 };
 
@@ -47,7 +49,7 @@ pub enum PlaceEvent {
     Go(Location),
     /// Opens a disk that nobody used yet.
     OpenDrive(Drive),
-    Eject(Drive),
+    Eject(Device),
     Dropped(Location, CopiedFiles),
     /// The place in the list whose menu opens.
     Menu(usize, Point),
@@ -104,7 +106,7 @@ fn show_place(
     is_current: bool,
 ) -> Option<PlaceEvent> {
     let mut event = None;
-    let mounted = place.drive.as_ref().filter(|drive| drive.folder.is_some());
+    let mounted = place.device.as_ref().filter(|device| device.is_open());
     // The button lies on the row, so it takes the pointer first.
     let eject = Rect::new(row.right() - PLACE_HEIGHT, row.y, PLACE_HEIGHT, PLACE_HEIGHT).inset(PADDING / 2.0);
     let eject_id = Id::new(("eject", index));
@@ -142,18 +144,18 @@ fn show_place(
         event = Some(PlaceEvent::Menu(index, at));
     }
     if response.is_clicked {
-        event = match (&place.location, &place.drive) {
+        event = match (&place.location, &place.device) {
             (Some(location), _) => Some(PlaceEvent::Go(location.clone())),
-            (None, Some(drive)) => Some(PlaceEvent::OpenDrive(drive.clone())),
-            (None, None) => None,
+            (None, Some(Device::Drive(drive))) => Some(PlaceEvent::OpenDrive(drive.clone())),
+            (None, _) => None,
         };
     }
-    if let (Some(ejecting), Some(drive)) = (ejecting, mounted) {
+    if let (Some(ejecting), Some(device)) = (ejecting, mounted) {
         let color = style.control_color(ejecting, Color::TRANSPARENT);
         ui.canvas.fill_rounded(eject, RADIUS, color);
         style.symbol(ui, "media-eject-symbolic", eject, style.palette.text);
         if ejecting.is_clicked {
-            event = Some(PlaceEvent::Eject(drive.clone()));
+            event = Some(PlaceEvent::Eject(device.clone()));
         }
     }
     event
@@ -168,7 +170,7 @@ fn path_parts(location: &Location, home: Option<&Path>) -> Vec<(String, Location
     for ancestor in folder.ancestors() {
         let part = Location::Folder(ancestor.to_owned());
         parts.push((part.name(), part));
-        if Some(ancestor) == home {
+        if Some(ancestor) == home || connection_name(ancestor).is_some() {
             break;
         }
     }
@@ -181,6 +183,8 @@ fn path_parts(location: &Location, home: Option<&Path>) -> Vec<(String, Location
 pub enum PathEvent {
     /// Opens the menu of the folder below this button.
     Menu(Rect),
+    /// Opens the menu of the search below this button.
+    Filters(Rect),
     /// Wants to type a path.
     Type,
 }
@@ -193,6 +197,7 @@ fn start_symbol(location: &Location) -> Option<&'static str> {
         Location::Folder(_) => None,
         Location::Recent => Some("document-open-recent-symbolic"),
         Location::Starred => Some("starred-symbolic"),
+        Location::Network => Some("network-server-symbolic"),
         Location::Trash => Some("user-trash-symbolic"),
     }
 }
@@ -294,6 +299,43 @@ fn draw_folder_search(ui: &mut Ui, place: Rect, color: Color) {
     ui.canvas.stroke_lines(&points(&HANDLE), LINE_WIDTH, color);
 }
 
+/// Draws two sliders.
+fn draw_sliders(ui: &mut Ui, place: Rect, color: Color) {
+    const SYMBOL_SIZE: f32 = 16.0;
+    const LINE_WIDTH: f32 = 2.0;
+    const LINES: [Rect; 2] = [
+        Rect::new(1.0, 4.0, 8.0, LINE_WIDTH),
+        Rect::new(7.0, 10.0, 8.0, LINE_WIDTH),
+    ];
+    const KNOBS: [Rect; 2] = [Rect::new(9.5, 2.5, 5.0, 5.0), Rect::new(1.5, 8.5, 5.0, 5.0)];
+    let start = Rect::centered_at(place.center(), Size::new(SYMBOL_SIZE, SYMBOL_SIZE));
+    let moved = |part: Rect| Rect::new(start.x + part.x, start.y + part.y, part.width, part.height);
+    for line in LINES {
+        ui.canvas.fill(moved(line), color);
+    }
+    for knob in KNOBS {
+        ui.canvas
+            .stroke_rounded(moved(knob), knob.width / 2.0, LINE_WIDTH, color);
+    }
+}
+
+/// Lists how the hits of a search can be narrowed down.
+pub fn filter_items<A>(query: &Query, action: impl Fn(Narrowing) -> A) -> Vec<MenuItem<A>> {
+    let ages = Age::ALL.into_iter().map(|age| {
+        let item = MenuItem::new(age.label(), "", action(Narrowing::Age(age)));
+        item.choice(age == query.age)
+    });
+    let groups = Group::ALL.into_iter().map(|group| {
+        let item = MenuItem::new(group.label(), "", action(Narrowing::Group(group)));
+        item.choice(group == query.group)
+    });
+    let mut items = vec![MenuItem::Heading("Last Changed")];
+    items.extend(ages);
+    items.extend([MenuItem::Line, MenuItem::Heading("Type")]);
+    items.extend(groups);
+    items
+}
+
 /// Draws the button that searches in the open folder and returns whether it was used.
 pub fn search_button(ui: &mut Ui, style: &Style, place: Rect, is_searching: bool) -> bool {
     let name = "Search Current Folder";
@@ -352,10 +394,71 @@ pub fn toggle_search(ui: &mut Ui, tab: &mut Tab, field: &mut TextField) {
     if tab.search.is_some() {
         tab.set_search(None);
     } else {
-        tab.set_search(Some(String::new()));
+        tab.set_search(Some(Query::default()));
         field.set_text("");
-        ui.focus(Id::new(SEARCH_FIELD));
+        focus_search(ui);
     }
+}
+
+pub fn focus_search(ui: &mut Ui) {
+    ui.focus(Id::new(SEARCH_FIELD));
+}
+
+/// Draws the search field with its buttons, and returns the place of the one for filters if it was used.
+fn search_field(ui: &mut Ui, style: &Style, place: Rect, tab: &mut Tab, field: &mut TextField) -> Option<Rect> {
+    const SYMBOL_WIDTH: f32 = 34.0;
+    const BUTTON_WIDTH: f32 = 28.0;
+    let query = tab.search.clone().unwrap_or_default();
+    // Each tab has a search of its own.
+    if field.text() != query.text {
+        field.set_text(query.text.clone());
+    }
+    let (symbol, rest) = place.split_left(SYMBOL_WIDTH);
+    let (rest, filters) = rest.split_left(rest.width - BUTTON_WIDTH - PADDING / 2.0);
+    let (filters, _) = filters.split_left(BUTTON_WIDTH);
+    let (line, clear) = rest.split_left(rest.width - BUTTON_WIDTH);
+    // The buttons lie on the field, so they take the pointer first.
+    let [clear_id, filters_id] = ["clear-search", "search-filters"].map(Id::new);
+    let has_text = !query.text.is_empty();
+    let clearing = has_text.then(|| ui.sense(clear_id, clear));
+    let filtering = ui.sense(filters_id, filters);
+    match field.show_inside(ui, style, Id::new(SEARCH_FIELD), place, line, "Search current folder") {
+        Some(FieldEvent::Changed) => tab.change_search(|query| field.text().clone_into(&mut query.text)),
+        Some(FieldEvent::Submitted) => {
+            ui.focus(Id::new("files"));
+            tab.step(Step::First, false);
+        }
+        Some(FieldEvent::Dismissed) => {
+            tab.set_search(None);
+            ui.refresh();
+        }
+        None => {}
+    }
+    draw_folder_search(ui, symbol, style.palette.text);
+    let color = |is_hovered| {
+        if is_hovered {
+            style.palette.text
+        } else {
+            style.palette.dim_text
+        }
+    };
+    if let Some(clearing) = clearing {
+        ui.describe(clear_id, clear, PartKind::Button, "Clear Search");
+        style.symbol(ui, "edit-clear-symbolic", clear, color(clearing.is_hovered));
+        if clearing.is_clicked {
+            tab.change_search(|query| query.text.clear());
+            focus_search(ui);
+            ui.refresh();
+        }
+    }
+    ui.describe(filters_id, filters, PartKind::Button, "Filter Search Results");
+    let filters_color = if query.has_filters() {
+        style.palette.accent
+    } else {
+        color(filtering.is_hovered)
+    };
+    draw_sliders(ui, filters, filters_color);
+    filtering.is_clicked.then_some(filters)
 }
 
 /// Draws where the tab is, or the open search in its place.
@@ -374,19 +477,7 @@ pub fn path_or_search(
         }
         return event;
     }
-    match field.show(ui, style, Id::new(SEARCH_FIELD), place, "Search current folder") {
-        Some(FieldEvent::Changed) => tab.set_search(Some(field.text().to_owned())),
-        Some(FieldEvent::Submitted) => {
-            ui.focus(Id::new("files"));
-            tab.step(Step::First, false);
-        }
-        Some(FieldEvent::Dismissed) => {
-            tab.set_search(None);
-            ui.refresh();
-        }
-        None => {}
-    }
-    None
+    search_field(ui, style, place, tab, field).map(PathEvent::Filters)
 }
 
 /// Draws the running work at the bottom of an area and returns the rest.

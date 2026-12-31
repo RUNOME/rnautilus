@@ -151,7 +151,7 @@ impl Grid {
     }
 }
 
-fn message(ui: &mut Ui, style: &Style, area: Rect, symbol: &str, title: &str, text: &str) {
+pub fn message(ui: &mut Ui, style: &Style, area: Rect, symbol: &str, title: &str, text: &str) {
     const SYMBOL_SIZE: f32 = 96.0;
     const TITLE_HEIGHT: f32 = 48.0;
     const HEIGHT: f32 = 220.0;
@@ -551,10 +551,15 @@ impl Look<'_> {
 }
 
 /// Says why there are no files.
-fn show_nothing(ui: &mut Ui, style: &Style, area: Rect, location: &Location, is_searching: bool) {
+pub fn show_nothing(ui: &mut Ui, style: &Style, area: Rect, location: &Location, is_searching: bool) {
     let (symbol, title, text) = match location {
         _ if is_searching => ("edit-find-symbolic", "No Results Found", "Try a different search"),
         Location::Trash => ("user-trash-symbolic", "Trash is Empty", ""),
+        Location::Network => (
+            "network-server-symbolic",
+            "No Known Connections",
+            "Enter an address to connect to a network location.",
+        ),
         Location::Recent => ("document-open-recent-symbolic", "No Recent Files", ""),
         Location::Starred => (
             "starred-symbolic",
@@ -649,7 +654,7 @@ pub fn show(ui: &mut Ui, style: &Style, area: Rect, tab: &mut Tab, look: &Look, 
             cursor_place: None,
         };
     }
-    let has_search = tab.search.as_ref().is_some_and(|text| !text.is_empty());
+    let has_search = tab.is_searching();
     let mut event = None;
     let mut area = area;
     let (side, top) = match look.kind {

@@ -11,7 +11,7 @@ use std::{
 };
 
 use super::{damaged, stopped};
-use crate::files::Watcher;
+use crate::files::{Watcher, if_possible};
 
 const PART_BYTES: usize = 128 * 1024;
 /// The parts of a mode that say who can read, write and run a file.
@@ -69,7 +69,8 @@ fn inner_path(name: &Path) -> io::Result<PathBuf> {
 
 fn apply(file: &File, details: Details, own_bits: u32) -> io::Result<()> {
     if let Some(mode) = details.mode {
-        file.set_permissions(Permissions::from_mode(mode & ACCESS_BITS | own_bits))?;
+        let permissions = Permissions::from_mode(mode & ACCESS_BITS | own_bits);
+        if_possible(file.set_permissions(permissions))?;
     }
     match details.modified {
         Some(modified) => file.set_times(FileTimes::new().set_modified(modified)),

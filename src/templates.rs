@@ -9,7 +9,7 @@ use std::{
 
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use crate::places::templates_folder;
+use crate::{files::if_possible, places::templates_folder};
 
 const PROGRAM_MODE: u32 = 0o755;
 /// More templates than this are more than anybody looks through.
@@ -264,7 +264,7 @@ impl Template {
         };
         let mut file = File::create_new(path)?;
         file.write_all(&bytes)?;
-        mode.map_or(Ok(()), |mode| file.set_permissions(mode))
+        mode.map_or(Ok(()), |mode| if_possible(file.set_permissions(mode)))
     }
 }
 

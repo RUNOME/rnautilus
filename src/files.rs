@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashSet,
-    fs::{self, File, FileTimes},
+    fs::{self, File, FileTimes, Metadata},
     io::{self, Read},
     os::unix::fs::{MetadataExt, symlink},
     path::{Path, PathBuf},
@@ -115,6 +115,28 @@ pub fn total_bytes(path: &Path) -> u64 {
     entries.flatten().map(|entry| total_bytes(&entry.path())).sum()
 }
 
+/// Goes on when a place has no room for a fact about a file, which servers often lack.
+pub fn if_possible(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            tracing::debug!(%error, "A copy does not keep everything about its file");
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// Gives a copy the permissions and the time of its file.
+fn keep_facts(copy: &File, data: &Metadata) -> io::Result<()> {
+    if_possible(copy.set_permissions(data.permissions()))?;
+    if_possible(copy.set_times(FileTimes::new().set_modified(data.modified()?)))
+}
+
 fn copy_file(from: &Path, to: &Path, watcher: &mut dyn Watcher) -> io::Result<()> {
     let source = File::open(from)?;
     let data = source.metadata()?;
@@ -129,8 +151,7 @@ fn copy_file(from: &Path, to: &Path, watcher: &mut dyn Watcher) -> io::Result<()
                 return Err(stopped());
             }
         }
-        target.set_permissions(data.permissions())?;
-        target.set_times(FileTimes::new().set_modified(data.modified()?))
+        keep_facts(&target, &data)
     };
     // Half a file is worse than none.
     copy_all().inspect_err(|_| {
@@ -144,7 +165,10 @@ fn copy_file(from: &Path, to: &Path, watcher: &mut dyn Watcher) -> io::Result<()
 pub fn copy(from: &Path, to: &Path, watcher: &mut dyn Watcher) -> io::Result<()> {
     let data = fs::symlink_metadata(from)?;
     if data.is_symlink() {
-        return symlink(fs::read_link(from)?, to);
+        return symlink(fs::read_link(from)?, to).map_err(|error| match error.kind() {
+            io::ErrorKind::Unsupported => io::Error::new(error.kind(), "this place cannot hold links"),
+            _ => error,
+        });
     }
     if data.is_file() {
         return copy_file(from, to, watcher);
@@ -158,8 +182,7 @@ pub fn copy(from: &Path, to: &Path, watcher: &mut dyn Watcher) -> io::Result<()>
         copy(&from.join(&name), &to.join(&name), watcher)?;
     }
     // A folder that cannot be written becomes so only after it is full.
-    fs::set_permissions(to, data.permissions())?;
-    File::open(to)?.set_times(FileTimes::new().set_modified(data.modified()?))
+    keep_facts(&File::open(to)?, &data)
 }
 
 /// Moves a file, and copies it first if it goes to another disk.
@@ -265,6 +288,14 @@ pub mod tests {
     }
 
     const NEVER: StopAfter = StopAfter(u32::MAX);
+
+    #[test]
+    fn a_copy_goes_on_when_the_place_keeps_no_permissions() {
+        let error = |kind| Err(io::Error::from(kind));
+        assert!(if_possible(error(io::ErrorKind::Unsupported)).is_ok());
+        assert!(if_possible(error(io::ErrorKind::PermissionDenied)).is_ok());
+        assert!(if_possible(error(io::ErrorKind::StorageFull)).is_err());
+    }
 
     #[test]
     fn a_folder_is_copied_with_links_and_permissions() {

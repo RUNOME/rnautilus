@@ -14,6 +14,7 @@ use super::{
     Item,
     unpack::{OWN_FILE_BITS, OWN_FOLDER_BITS, Unpacker},
 };
+use crate::files::if_possible;
 
 const PROGRAM: &str = "bsdtar";
 /// How often the program is asked whether it is done.
@@ -64,7 +65,7 @@ fn unlock(path: &Path) -> io::Result<()> {
     let own_bits = if data.is_dir() { OWN_FOLDER_BITS } else { OWN_FILE_BITS };
     let mode = data.permissions().mode();
     if mode & own_bits != own_bits {
-        fs::set_permissions(path, Permissions::from_mode(mode | own_bits))?;
+        if_possible(fs::set_permissions(path, Permissions::from_mode(mode | own_bits)))?;
     }
     if data.is_dir() {
         for entry in fs::read_dir(path)? {

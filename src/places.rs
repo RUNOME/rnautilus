@@ -8,12 +8,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use runome_settings_daemon::client::drives::{DRIVE_FOLDERS, Drive};
+use runome_settings_daemon::client::drives::{DRIVE_FOLDERS, Drive, is_on};
 
-use crate::bookmarks;
+use crate::{
+    bookmarks,
+    servers::{Server, connection_name},
+};
 
 /// File systems without files of the user.
-const SYSTEM_KINDS: [&str; 19] = [
+const SYSTEM_KINDS: &[&str] = &[
     "autofs",
     "binfmt_misc",
     "bpf",
@@ -23,6 +26,7 @@ const SYSTEM_KINDS: [&str; 19] = [
     "devpts",
     "devtmpfs",
     "efivarfs",
+    "fuse.gvfsd-fuse",
     "fuse.portal",
     "fusectl",
     "hugetlbfs",
@@ -51,6 +55,8 @@ pub enum Location {
     /// The files that were used last.
     Recent,
     Starred,
+    /// The servers with files.
+    Network,
     Trash,
 }
 
@@ -60,8 +66,12 @@ impl Location {
             Location::Trash => "Trash".to_owned(),
             Location::Recent => "Recent".to_owned(),
             Location::Starred => "Starred".to_owned(),
+            Location::Network => "Network".to_owned(),
             Location::Folder(path) if Some(path) == env::home_dir().as_ref() => "Home".to_owned(),
             Location::Folder(path) => {
+                if let Some(name) = connection_name(path) {
+                    return name;
+                }
                 let name = path.file_name();
                 name.map_or_else(|| "Computer".to_owned(), |name| name.to_string_lossy().into_owned())
             }
@@ -71,7 +81,7 @@ impl Location {
     pub fn folder(&self) -> Option<&Path> {
         match self {
             Location::Folder(path) => Some(path),
-            Location::Recent | Location::Starred | Location::Trash => None,
+            Location::Recent | Location::Starred | Location::Network | Location::Trash => None,
         }
     }
 
@@ -81,13 +91,38 @@ impl Location {
     }
 }
 
+/// Something with files that can go away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Device {
+    Drive(Drive),
+    Server(Server),
+}
+
+impl Device {
+    /// Returns whether there is something to take out or to leave.
+    pub fn is_open(&self) -> bool {
+        match self {
+            Self::Drive(drive) => drive.folder.is_some(),
+            Self::Server(_) => true,
+        }
+    }
+
+    /// Returns whether a folder is on it.
+    pub fn holds(&self, folder: &Path) -> bool {
+        match self {
+            Self::Drive(drive) => is_on(folder, drive),
+            Self::Server(server) => server.holds(folder),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     pub name: String,
     pub symbol: &'static str,
     /// What the place shows, or nothing for a disk that is not opened yet.
     pub location: Option<Location>,
-    pub drive: Option<Drive>,
+    pub device: Option<Device>,
     /// Whether a line separates the place from those above.
     pub starts_section: bool,
     pub is_bookmark: bool,
@@ -172,12 +207,12 @@ pub fn mounted_folders() -> Vec<PathBuf> {
 }
 
 /// Lists the folders of the user and the disks.
-pub fn places(drives: &[Drive]) -> Vec<Place> {
+pub fn places(drives: &[Drive], servers: &[Server]) -> Vec<Place> {
     let place = |name: String, symbol: &'static str, location: Location| Place {
         name,
         symbol,
         location: Some(location),
-        drive: None,
+        device: None,
         starts_section: false,
         is_bookmark: false,
     };
@@ -203,6 +238,11 @@ pub fn places(drives: &[Drive]) -> Vec<Place> {
             }
         }
     }
+    places.push(place(
+        "Network".to_owned(),
+        "network-server-symbolic",
+        Location::Network,
+    ));
     places.push(place("Trash".to_owned(), "user-trash-symbolic", Location::Trash));
     let is_known = |folder: &Path| {
         let known = places.iter().chain(&folders);
@@ -244,7 +284,7 @@ pub fn places(drives: &[Drive]) -> Vec<Place> {
             "drive-removable-media-symbolic"
         },
         location: drive.folder.clone().map(Location::Folder),
-        drive: Some(drive.clone()),
+        device: Some(Device::Drive(drive.clone())),
         starts_section: false,
         is_bookmark: false,
     }));
@@ -257,6 +297,14 @@ pub fn places(drives: &[Drive]) -> Vec<Place> {
         let location = Location::Folder(folder);
         places.push(place(location.name(), "folder-remote-symbolic", location));
     }
+    places.extend(servers.iter().map(|server| Place {
+        device: Some(Device::Server(server.clone())),
+        ..place(
+            server.name.clone(),
+            "folder-remote-symbolic",
+            Location::Folder(server.folder.clone()),
+        )
+    }));
     places
 }
 

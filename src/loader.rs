@@ -25,6 +25,7 @@ use crate::{
     entry::{Entry, count_items, read_folder},
     files::reason,
     places::Location,
+    query::{Finder, Query},
     starred, trash,
 };
 
@@ -47,7 +48,7 @@ pub struct Effort {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wanted {
     pub location: Location,
-    pub search: String,
+    pub search: Query,
     pub effort: Effort,
 }
 
@@ -93,23 +94,20 @@ fn trashed_entries() -> Vec<Entry> {
         .collect()
 }
 
-/// Reads the files of a list that still exist and have a name with some text.
-fn known_entries(files: Vec<PathBuf>, text: &str) -> Vec<Entry> {
+/// Reads the files of a list that still exist and are looked for.
+fn known_entries(files: Vec<PathBuf>, finder: &Finder) -> Vec<Entry> {
     let entries = files.into_iter().filter_map(|file| Entry::read(file).ok());
-    entries
-        .filter(|entry| entry.name.to_lowercase().contains(text))
-        .take(MAX_HITS)
-        .collect()
+    entries.filter(|entry| finder.finds(entry)).take(MAX_HITS).collect()
 }
 
-/// A name that is looked for, while somebody still wants to know it.
+/// A search that goes on while somebody still wants the hits.
 struct Search<'a> {
-    text: &'a str,
+    finder: &'a Finder,
     is_wanted: &'a dyn Fn() -> bool,
     looks_below: bool,
 }
 
-/// Looks for a name in a folder and everything below it.
+/// Looks for files in a folder and everything below it.
 fn search_folder(folder: &Path, search: &Search, hits: &mut Vec<Entry>) {
     let Ok(entries) = read_folder(folder) else {
         return;
@@ -119,7 +117,7 @@ fn search_folder(folder: &Path, search: &Search, hits: &mut Vec<Entry>) {
         if entry.is_folder() && !entry.is_link {
             folders.push(entry.path.clone());
         }
-        if entry.name.to_lowercase().contains(search.text) {
+        if search.finder.finds(&entry) {
             hits.push(entry);
         }
     }
@@ -133,24 +131,26 @@ fn search_folder(folder: &Path, search: &Search, hits: &mut Vec<Entry>) {
 }
 
 fn load(wanted: &Wanted, is_wanted: &dyn Fn() -> bool) -> Result<Vec<Entry>, String> {
-    let text = wanted.search.to_lowercase();
+    let finder = wanted.search.finder();
     match &wanted.location {
+        // Servers are no files, so the window lists them itself.
+        Location::Network => Ok(Vec::new()),
         Location::Trash => {
             let mut entries = trashed_entries();
-            entries.retain(|entry| entry.name.to_lowercase().contains(&text));
+            entries.retain(|entry| finder.finds(entry));
             Ok(entries)
         }
         Location::Recent => recent::recent()
-            .map(|files| known_entries(files, &text))
+            .map(|files| known_entries(files, &finder))
             .map_err(|error| reason(&error)),
         Location::Starred => starred::starred()
-            .map(|files| known_entries(files, &text))
+            .map(|files| known_entries(files, &finder))
             .map_err(|error| reason(&error)),
-        Location::Folder(folder) if text.is_empty() => read_folder(folder).map_err(|error| reason(&error)),
+        Location::Folder(folder) if wanted.search.is_empty() => read_folder(folder).map_err(|error| reason(&error)),
         Location::Folder(folder) => {
             let mut hits = Vec::new();
             let search = Search {
-                text: &text,
+                finder: &finder,
                 is_wanted,
                 looks_below: wanted.effort.search_below.covers(is_far(folder)),
             };
@@ -302,8 +302,13 @@ mod tests {
         }
         std::os::unix::fs::symlink(folder.path(), folder.path().join("one/loop")).expect("the folder is writable");
         let mut hits = Vec::new();
+        let query = Query {
+            text: "note".to_owned(),
+            ..Query::default()
+        };
+        let finder = query.finder();
         let mut search = Search {
-            text: "note",
+            finder: &finder,
             is_wanted: &|| true,
             looks_below: true,
         };
@@ -321,7 +326,7 @@ mod tests {
     fn a_folder_that_cannot_be_read_says_why() {
         let wanted = Wanted {
             location: Location::Folder(PathBuf::from("/no/such/folder")),
-            search: String::new(),
+            search: Query::default(),
             effort: Effort::default(),
         };
         assert!(load(&wanted, &|| true).is_err());

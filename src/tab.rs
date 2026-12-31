@@ -13,6 +13,7 @@ use crate::{
     filter::Shown,
     loader::{Effort, Loader, Wanted},
     places::Location,
+    query::Query,
 };
 
 /// How the keyboard moves through the files.
@@ -29,7 +30,7 @@ pub struct Tab {
     back: Vec<Location>,
     forward: Vec<Location>,
     /// What the user looks for, while the search is open.
-    pub search: Option<String>,
+    pub search: Option<Query>,
     /// Everything in the folder, in order.
     all: Vec<Entry>,
     /// Which files can be used here.
@@ -162,15 +163,26 @@ impl Tab {
         }
     }
 
-    pub fn set_search(&mut self, search: Option<String>) {
+    /// Returns whether the tab shows hits instead of the folder.
+    pub fn is_searching(&self) -> bool {
+        self.search.as_ref().is_some_and(|query| !query.is_empty())
+    }
+
+    pub fn set_search(&mut self, search: Option<Query>) {
         if self.search != search {
-            let had_text = self.search.as_ref().is_some_and(|text| !text.is_empty());
-            let has_text = search.as_ref().is_some_and(|text| !text.is_empty());
+            let was_searching = self.is_searching();
             self.search = search;
-            if had_text || has_text {
+            if was_searching || self.is_searching() {
                 self.reload();
             }
         }
+    }
+
+    /// Changes what the open search looks for.
+    pub fn change_search(&mut self, change: impl FnOnce(&mut Query)) {
+        let mut query = self.search.clone().unwrap_or_default();
+        change(&mut query);
+        self.set_search(Some(query));
     }
 
     /// Takes the files that were read in the background.

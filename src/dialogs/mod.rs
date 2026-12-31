@@ -9,6 +9,7 @@ mod password;
 mod preferences;
 mod properties;
 mod rename_many;
+mod server;
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +25,7 @@ pub use password::PasswordDialog;
 pub use preferences::Preferences;
 pub use properties::Properties;
 pub use rename_many::RenameMany;
+pub use server::{LoginDialog, Protocols, TrustDialog};
 
 use crate::{
     archive::{Password, Recipe},

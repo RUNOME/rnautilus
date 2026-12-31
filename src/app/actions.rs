@@ -17,12 +17,13 @@ use runome_settings_daemon::settings::{Settings, may_remember_files, settings_fi
 use super::{Direction, Elsewhere, Files, MenuKind, questions::Asking};
 use crate::{
     archive::Format,
-    bookmarks,
+    bookmarks, chrome,
     dialogs::{Captions, CompressDialog, NameDialog, OpenWith, Preferences, Properties, RenameMany},
     entry::{Entry, SortBy},
     job::Task,
     launch,
-    places::{Location, Place},
+    places::{Device, Location, Place},
+    query::Narrowing,
     starred,
     tab::Tab,
     trash,
@@ -88,6 +89,7 @@ pub enum Action {
     Redo,
     Search,
     SearchEverywhere,
+    Narrow(Narrowing),
     ShowHidden,
     ToggleView,
     Icons,
@@ -414,17 +416,14 @@ impl Files {
             return;
         };
         let folder = place.location.as_ref().and_then(Location::folder).map(Path::to_owned);
-        match (action, place.location, place.drive) {
+        match (action, place.location, place.device) {
             (PlaceAction::Open, Some(location), _) => self.tab().go_to(location),
-            (PlaceAction::Open, None, Some(drive)) => self.drives.open(drive),
+            (PlaceAction::Open, None, Some(Device::Drive(drive))) => self.drives.open(drive),
             (PlaceAction::OpenInTab, Some(location), _) => self.open_tab(location),
             (PlaceAction::OpenInWindow, Some(location), _) => {
                 self.report(launch::open_window_at(&location));
             }
-            (PlaceAction::Eject, _, Some(drive)) => {
-                self.leave_drive(&drive);
-                self.drives.eject(drive);
-            }
+            (PlaceAction::Eject, _, Some(device)) => self.eject(device),
             (PlaceAction::RemoveBookmark, ..) => {
                 if let Some(folder) = folder {
                     self.change_bookmark(&folder, false);
@@ -589,10 +588,15 @@ impl Files {
             }
             Action::Reload => {
                 self.list_places();
+                self.network.look_again();
                 self.tab().reload();
             }
             Action::ShowInFolder => self.show_in_folder(),
             Action::Search => self.toggle_search(ui),
+            Action::Narrow(narrowing) => {
+                self.tab().change_search(|query| query.narrow(narrowing));
+                chrome::focus_search(ui);
+            }
             Action::SearchEverywhere => {
                 self.act(Action::Home, ui);
                 if self.tab().search.is_none() {
@@ -688,6 +692,7 @@ pub fn address(location: &Location) -> String {
         Location::Folder(folder) => file_uri(folder),
         Location::Recent => "recent:///".to_owned(),
         Location::Starred => "starred:///".to_owned(),
+        Location::Network => "network:///".to_owned(),
         Location::Trash => "trash:///".to_owned(),
     }
 }

@@ -31,6 +31,7 @@ use crate::{
     filter::Shown,
     loader::FolderWatch,
     places::{Location, Place, places},
+    servers::ServerList,
     tab::Tab,
     view::{self, ViewEvent, ViewKind},
 };
@@ -46,6 +47,8 @@ const NAME_FIELD: &str = "chooser-name";
 enum Setting {
     /// The menu of the folder.
     View,
+    /// How the hits of a search are narrowed down.
+    Search,
     Filter,
     /// The place in the list of choices.
     Choice(usize),
@@ -63,6 +66,7 @@ pub struct ChooserWindow {
     tab: Tab,
     places: Vec<Place>,
     drives: DriveList,
+    servers: ServerList,
     places_scroll: ScrollArea,
     watch: FolderWatch,
     thumbnails: Thumbnails,
@@ -84,12 +88,16 @@ pub struct ChooserWindow {
 }
 
 /// Lists the folders to start from, without what cannot be used for a file.
-fn usable_places(drives: &DriveList) -> Vec<Place> {
-    let mut places = places(drives.all());
-    places.retain(|place| !matches!(place.location, Some(Location::Trash | Location::Starred)));
+fn usable_places(drives: &DriveList, servers: &ServerList) -> Vec<Place> {
+    let mut places = places(drives.all(), servers.all());
+    let is_usable = |place: &Place| {
+        let location = place.location.as_ref();
+        !matches!(location, Some(Location::Trash | Location::Starred | Location::Network))
+    };
+    places.retain(is_usable);
     for place in places.iter_mut().filter(|place| place.location.is_some()) {
         // Removing a disk belongs in the file manager.
-        place.drive = None;
+        place.device = None;
     }
     places
 }
@@ -130,6 +138,7 @@ impl ChooserWindow {
         let stem = Path::new(&request.name).file_stem().map_or(0, |stem| stem.len());
         name.select(0, stem);
         let drives = DriveList::start(waker.clone());
+        let servers = ServerList::start(waker.clone());
         let is_withdrawn = Arc::new(AtomicBool::new(false));
         let (withdrawn, end_waker) = (is_withdrawn.clone(), waker.clone());
         thread::Builder::new().name("request".to_owned()).spawn(move || {
@@ -141,8 +150,9 @@ impl ChooserWindow {
             request,
             style: StyleWatch::start(waker.clone()),
             tab,
-            places: usable_places(&drives),
+            places: usable_places(&drives, &servers),
             drives,
+            servers,
             places_scroll: ScrollArea::default(),
             watch: FolderWatch::start(waker.clone())?,
             thumbnails: Thumbnails::start(waker)?,
@@ -309,9 +319,10 @@ impl ChooserWindow {
             ui.refresh();
         }
         let place = header.free_area();
-        if let Some(PathEvent::Menu(button)) = chrome::path_or_search(ui, style, place, &mut self.tab, &mut self.search)
-        {
-            self.menu.open_below(Setting::View, button);
+        match chrome::path_or_search(ui, style, place, &mut self.tab, &mut self.search) {
+            Some(PathEvent::Menu(button)) => self.menu.open_below(Setting::View, button),
+            Some(PathEvent::Filters(button)) => self.menu.open_below(Setting::Search, button),
+            Some(PathEvent::Type) | None => {}
         }
         header.move_window(ui);
         rest
@@ -457,16 +468,26 @@ impl ChooserWindow {
         }
     }
 
+    fn show_search_menu(&mut self, ui: &mut Ui, style: &Style) {
+        let query = self.tab.search.clone().unwrap_or_default();
+        let items = chrome::filter_items(&query, |narrowing| narrowing);
+        if let Some(narrowing) = self.menu.show(ui, style, &items) {
+            self.tab.change_search(|query| query.narrow(narrowing));
+            chrome::focus_search(ui);
+        }
+    }
+
     fn show_menu(&mut self, ui: &mut Ui, style: &Style) {
         let Some(setting) = self.menu.kind() else {
             return;
         };
-        if setting == Setting::View {
-            self.show_folder_menu(ui, style);
-            return;
+        match setting {
+            Setting::View => return self.show_folder_menu(ui, style),
+            Setting::Search => return self.show_search_menu(ui, style),
+            Setting::Filter | Setting::Choice(_) => {}
         }
         let names: Vec<String> = match setting {
-            Setting::View => Vec::new(),
+            Setting::View | Setting::Search => Vec::new(),
             Setting::Filter => self.request.filters.iter().map(|filter| filter.name.clone()).collect(),
             Setting::Choice(index) => {
                 let values = self.request.choices[index].values.iter();
@@ -482,7 +503,7 @@ impl ChooserWindow {
             return;
         };
         match setting {
-            Setting::View => {}
+            Setting::View | Setting::Search => {}
             Setting::Filter => {
                 self.request.filter = chosen;
                 self.tab.shown = shown_files(&self.request);
@@ -587,8 +608,9 @@ impl ChooserWindow {
     }
 
     fn follow_drives(&mut self) {
-        if self.drives.has_changed() {
-            self.places = usable_places(&self.drives);
+        let has_servers_changed = self.servers.has_changed();
+        if self.drives.has_changed() || has_servers_changed {
+            self.places = usable_places(&self.drives, &self.servers);
         }
         if let Some(folder) = self.drives.take_opened() {
             self.tab.go_to(Location::Folder(folder));
@@ -653,7 +675,7 @@ impl App for ChooserWindow {
         let style = self.style.style();
         self.thumbnails.update();
         if self.watch.take_change() {
-            self.places = usable_places(&self.drives);
+            self.places = usable_places(&self.drives, &self.servers);
             self.tab.reload();
         }
         self.follow_drives();

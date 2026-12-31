@@ -13,9 +13,10 @@ use super::{
 };
 use crate::{
     archive::Format,
+    chrome,
     entry::{Entry, Kind, SortBy, items_text},
     launch,
-    places::Location,
+    places::{Device, Location},
     templates,
 };
 
@@ -27,6 +28,8 @@ pub enum MenuKind {
     Folder,
     /// The menu of a place on the side.
     Place,
+    /// How the hits of a search are narrowed down.
+    Filters,
 }
 
 type Items = Vec<MenuItem<Action>>;
@@ -84,7 +87,7 @@ impl Files {
         match kind {
             MenuKind::File => self.offer = self.offer(),
             MenuKind::Folder => self.templates = templates::all(),
-            MenuKind::Main | MenuKind::View | MenuKind::Place => {}
+            MenuKind::Main | MenuKind::View | MenuKind::Place | MenuKind::Filters => {}
         }
     }
 
@@ -130,6 +133,10 @@ impl Files {
                 MenuItem::new("Properties", "Alt+Return", Action::Properties),
             ],
             MenuKind::File => self.file_items(),
+            MenuKind::Filters => {
+                let query = self.tabs[self.selected].search.clone().unwrap_or_default();
+                chrome::filter_items(&query, Action::Narrow)
+            }
         }
     }
 
@@ -188,8 +195,10 @@ impl Files {
                 item("Remove from Bookmarks", PlaceAction::RemoveBookmark),
             ]);
         }
-        if place.drive.as_ref().is_some_and(|drive| drive.folder.is_some()) {
-            items.extend([MenuItem::Line, item("Eject", PlaceAction::Eject)]);
+        match &place.device {
+            Some(Device::Server(_)) => items.extend([MenuItem::Line, item("Disconnect", PlaceAction::Eject)]),
+            Some(device) if device.is_open() => items.extend([MenuItem::Line, item("Eject", PlaceAction::Eject)]),
+            Some(Device::Drive(_)) | None => {}
         }
         match &place.location {
             Some(Location::Trash) => {
@@ -198,7 +207,7 @@ impl Files {
             Some(Location::Folder(_)) => {
                 items.extend([MenuItem::Line, item("Properties", PlaceAction::Properties)]);
             }
-            Some(Location::Recent | Location::Starred) | None => {}
+            Some(Location::Recent | Location::Starred | Location::Network) | None => {}
         }
         items
     }

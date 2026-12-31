@@ -20,6 +20,8 @@ mod owners;
 mod permissions;
 mod places;
 mod portal;
+mod query;
+mod servers;
 mod starred;
 mod tab;
 mod templates;
@@ -56,6 +58,9 @@ fn location_from(argument: OsString) -> Location {
     }
     if text.starts_with("starred:") {
         return Location::Starred;
+    }
+    if text.starts_with("network:") {
+        return Location::Network;
     }
     let path = path_from_uri(&text).unwrap_or_else(|| PathBuf::from(&argument));
     Location::Folder(path::absolute(&path).unwrap_or(path))

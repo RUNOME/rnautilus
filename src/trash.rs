@@ -202,20 +202,52 @@ impl Trash {
     }
 }
 
+/// Why a file did not go to the trash.
+#[derive(Debug)]
+pub enum PutError {
+    /// The place where the file is has no trash, as most servers.
+    NoTrash,
+    Failed(io::Error),
+}
+
+impl From<io::Error> for PutError {
+    fn from(error: io::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<PutError> for io::Error {
+    fn from(error: PutError) -> Self {
+        match error {
+            PutError::NoTrash => Self::new(io::ErrorKind::Unsupported, "there is no trash in this place"),
+            PutError::Failed(error) => error,
+        }
+    }
+}
+
+/// Returns whether files in a folder can go to the trash, which is made for that if it is missing.
+pub fn is_available(folder: &Path) -> bool {
+    // Servers claim that everything can be written, so only an attempt tells the truth.
+    Trash::for_file(&folder.join("file")).is_ok_and(|trash| trash.make().is_ok())
+}
+
 /// Moves a file to the trash of its disk.
-pub fn put(path: &Path) -> io::Result<TrashItem> {
+pub fn put(path: &Path) -> Result<TrashItem, PutError> {
     // A link itself goes to the trash, so only its folder is resolved.
     let folder = fs::canonicalize(path.parent().unwrap_or(Path::new("/")))?;
-    let path = folder.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    let name = path.file_name();
+    let path = folder.join(name.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?);
     let trash = Trash::for_file(&path)?;
     let holds_trash = trash.root.starts_with(&path);
     if holds_trash || path.starts_with(&trash.root) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "it belongs to the trash itself",
-        ));
+        let reason = "it belongs to the trash itself";
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, reason).into());
     }
-    trash.put(&path)
+    if let Err(error) = trash.make() {
+        tracing::warn!(%error, root = ?trash.root, "There is no trash for a file");
+        return Err(PutError::NoTrash);
+    }
+    Ok(trash.put(&path)?)
 }
 
 /// Lists what is in the trash of all disks.
@@ -296,6 +328,12 @@ mod tests {
         let info = fs::read_to_string(&item.info).expect("the description exists");
         assert!(info.contains("\nPath=a%20b.txt\n"), "{info}");
         assert_eq!(trash.items()[0].origin, path);
+    }
+
+    #[test]
+    fn a_place_where_nobody_can_write_has_no_trash() {
+        assert!(!is_available(Path::new("/sys/kernel")));
+        assert!(matches!(put(Path::new("/sys/kernel/notes")), Err(PutError::NoTrash)));
     }
 
     #[test]

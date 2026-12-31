@@ -6,10 +6,7 @@ use std::{
 };
 
 use rlibadwaita::widgets::{Answer, ButtonKind, Question, Style};
-use rtk::{
-    file_apps,
-    window::{Id, Ui},
-};
+use rtk::{file_apps, uri::path_from_uri, window::Ui};
 
 use super::{Direction, Elsewhere, Files};
 use crate::{
@@ -26,7 +23,10 @@ pub enum Asking {
     /// Deletes the files with these names for good.
     Delete(Task, Vec<String>),
     EmptyTrash(Vec<TrashItem>),
-    Conflict(Transfer, usize),
+    /// These files stand where others have to go, and the place may have a trash for them.
+    Conflict(Transfer, usize, bool),
+    /// Offers to delete files for good, since the place has no trash for them.
+    NoTrash(Vec<PathBuf>),
     /// Files are still being copied or moved.
     Close,
     Problem(String),
@@ -63,7 +63,7 @@ impl Asking {
                 "All items in the trash will be permanently deleted".to_owned(),
                 vec![CANCEL, ("Empty Trash", ButtonKind::Destructive, Reply::Yes)],
             ),
-            Self::Conflict(transfer, count) => {
+            Self::Conflict(transfer, count, has_trash) => {
                 let folder = Location::Folder(transfer.to.clone()).name();
                 let text = match count {
                     1 => format!("A file with the same name is already in “{folder}”."),
@@ -75,8 +75,25 @@ impl Asking {
                     ("Replace", ButtonKind::Destructive, Reply::Yes),
                     ("Keep Both", ButtonKind::Suggested, Reply::KeepBoth),
                 ];
-                let text = text + " Replaced files go to the trash.";
+                let end = if *has_trash {
+                    " Replaced files go to the trash."
+                } else {
+                    " This place has no trash, so replaced files can not be restored."
+                };
+                let text = text + end;
                 (title.to_owned(), text, answers)
+            }
+            Self::NoTrash(files) => {
+                let title = match &files[..] {
+                    [only] => {
+                        let name = only.file_name().unwrap_or_default().to_string_lossy();
+                        format!("“{name}” Cannot Be Put in the Trash")
+                    }
+                    several => format!("{} Items Cannot Be Put in the Trash", several.len()),
+                };
+                let text = "This place has no trash. Permanently deleted items can not be restored.";
+                let answers = vec![CANCEL, ("Delete Permanently", ButtonKind::Destructive, Reply::Yes)];
+                (title, text.to_owned(), answers)
             }
             Self::Close => (
                 "Stop the Work?".to_owned(),
@@ -110,7 +127,7 @@ impl Files {
         };
         if decision.is_last() {
             self.dialog = None;
-            ui.focus(Id::new("files"));
+            self.focus_page(ui);
         }
         self.follow_decision(decision);
         ui.refresh();
@@ -195,17 +212,18 @@ impl Files {
             return;
         };
         self.asking = None;
-        ui.focus(Id::new("files"));
+        self.focus_page(ui);
         ui.refresh();
         match (asking, reply) {
             (_, Reply::Cancel) | (Asking::Problem(_), _) => {}
             (Asking::Delete(task, _), _) => self.start(task, Direction::New),
             (Asking::EmptyTrash(items), _) => self.start(Task::Purge(items), Direction::New),
-            (Asking::Conflict(transfer, _), reply) => {
-                let conflict = if reply == Reply::Yes {
-                    Conflict::Replace
-                } else {
-                    Conflict::KeepBoth
+            (Asking::NoTrash(files), _) => self.start(Task::Delete(files), Direction::New),
+            (Asking::Conflict(transfer, _, has_trash), reply) => {
+                let conflict = match reply {
+                    Reply::Yes if has_trash => Conflict::Replace,
+                    Reply::Yes => Conflict::ReplaceForGood,
+                    Reply::Cancel | Reply::KeepBoth => Conflict::KeepBoth,
                 };
                 self.start(Task::Transfer(transfer, conflict), Direction::New);
             }
@@ -221,7 +239,12 @@ impl Files {
 
     /// Goes to a typed path, or selects the file there.
     pub(super) fn go_to_typed(&mut self, text: &str) {
-        let path = typed_path(text, std::env::home_dir().as_deref());
+        let own_path = path_from_uri(text.trim());
+        if own_path.is_none() && text.contains("://") {
+            self.connect_to_typed(text);
+            return;
+        }
+        let path = own_path.unwrap_or_else(|| typed_path(text, std::env::home_dir().as_deref()));
         match fs::metadata(&path) {
             Ok(found) if found.is_dir() => self.tab().go_to(Location::Folder(path)),
             Ok(_) => self.reveal(path),

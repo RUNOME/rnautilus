@@ -2,6 +2,7 @@
 
 mod actions;
 mod menus;
+mod network;
 mod questions;
 
 use std::{
@@ -19,14 +20,12 @@ use rtk::{
     Color, Rect, recent,
     window::{App as Window, CopiedFiles, Event, Id, Keysym, Modifiers, Ui, Waker},
 };
-use runome_settings_daemon::{
-    client::drives::{Drive, is_on},
-    settings::{Settings, settings_file},
-};
+use runome_settings_daemon::settings::{Settings, settings_file};
 
 use self::{
     actions::{Action, SHORTCUTS},
     menus::{MenuKind, Offer},
+    network::Network,
     questions::Asking,
 };
 use crate::{
@@ -40,7 +39,8 @@ use crate::{
     files,
     job::{Conflict, Finished, Job, Task, Transfer},
     loader::FolderWatch,
-    places::{Location, Place, places},
+    places::{Device, Location, Place, places},
+    servers::ServerList,
     starred,
     tab::Tab,
     templates::Template,
@@ -92,6 +92,8 @@ pub struct Files {
     selected: usize,
     places: Vec<Place>,
     drives: DriveList,
+    servers: ServerList,
+    network: Network,
     places_scroll: ScrollArea,
     /// Whether the places lie over the files of a narrow window.
     shows_places: bool,
@@ -191,8 +193,10 @@ impl Files {
             style: StyleWatch::start(waker.clone()),
             tabs,
             selected: 0,
-            places: places(&[]),
+            places: places(&[], &[]),
             drives: DriveList::start(waker.clone()),
+            servers: ServerList::start(waker.clone()),
+            network: Network::new(waker.clone()),
             places_scroll: ScrollArea::default(),
             shows_places: false,
             watch: FolderWatch::start(waker.clone())?,
@@ -266,7 +270,16 @@ impl Files {
     }
 
     fn list_places(&mut self) {
-        self.places = places(self.drives.all());
+        self.places = places(self.drives.all(), self.servers.all());
+    }
+
+    /// Gives the keyboard to what the tab shows.
+    fn focus_page(&self, ui: &mut Ui) {
+        if self.tabs[self.selected].location == Location::Network {
+            network::focus_address(ui);
+        } else {
+            ui.focus(Id::new("files"));
+        }
     }
 
     fn report(&mut self, result: Result<(), String>) {
@@ -320,6 +333,8 @@ impl Files {
                 text += &format!("\nThe same goes for {more} more.");
             }
             self.report(Err(text));
+        } else if !finished.without_trash.is_empty() {
+            self.asking = Some(Asking::NoTrash(finished.without_trash));
         }
         let tab = self.tab();
         let is_here = |path: &PathBuf| path.parent() == tab.location.folder();
@@ -350,7 +365,7 @@ impl Files {
                 return;
             }
             Location::Folder(folder) => folder,
-            Location::Recent | Location::Starred => return,
+            Location::Recent | Location::Starred | Location::Network => return,
         };
         // A folder that was let go over itself stays where it is.
         dropped.files.retain(|file| *file != folder);
@@ -369,7 +384,10 @@ impl Files {
         };
         match transfer.conflicts() {
             0 => self.start(Task::Transfer(transfer, Conflict::KeepBoth), Direction::New),
-            count => self.asking = Some(Asking::Conflict(transfer, count)),
+            count => {
+                let has_trash = trash::is_available(&transfer.to);
+                self.asking = Some(Asking::Conflict(transfer, count, has_trash));
+            }
         }
     }
 
@@ -512,6 +530,7 @@ impl Files {
                     self.tab().clear_selection();
                     self.open_menu_below(MenuKind::Folder, button);
                 }
+                Some(chrome::PathEvent::Filters(button)) => self.open_menu_below(MenuKind::Filters, button),
                 Some(chrome::PathEvent::Type) => self.type_path(ui),
                 None => {}
             }
@@ -521,8 +540,9 @@ impl Files {
     }
 
     fn follow_keys(&mut self, ui: &mut Ui) {
-        // The search field needs the keys for itself.
-        if chrome::is_typing_search(ui, self.tab()) || self.typed_path.is_some() {
+        // The fields for text need the keys for themselves.
+        let is_typing = chrome::is_typing_search(ui, self.tab()) || network::is_typing_address(ui);
+        if is_typing || self.typed_path.is_some() {
             return;
         }
         if let Some(place) = ui.tab_shortcut().filter(|place| *place < self.tabs.len()) {
@@ -584,10 +604,19 @@ impl Files {
         }
         rest = chrome::job_bars(ui, style, rest, self.running.iter().map(|running| &running.job));
         let shield = self.toast.as_ref().and_then(|toast| toast.place);
-        let event = ui.below(shield, |ui| self.view(ui, style, rest));
+        let is_network = self.tabs[self.selected].location == Location::Network;
+        let event = ui.below(shield, |ui| {
+            if is_network {
+                self.show_network(ui, style, rest);
+                return None;
+            }
+            self.view(ui, style, rest)
+        });
         let selection = self.tabs[self.selected].selection();
         if self.drives.is_busy() {
             chrome::status(ui, style, rest, "Waiting for the disk…");
+        } else if let Some(status) = self.network.status() {
+            chrome::status(ui, style, rest, &status);
         } else if !selection.is_empty() {
             chrome::status(ui, style, rest, &selection_text(&selection));
         }
@@ -669,10 +698,7 @@ impl Files {
         match event {
             Some(PlaceEvent::Go(location)) => self.tab().go_to(location),
             Some(PlaceEvent::OpenDrive(drive)) => self.drives.open(drive),
-            Some(PlaceEvent::Eject(drive)) => {
-                self.leave_drive(&drive);
-                self.drives.eject(drive);
-            }
+            Some(PlaceEvent::Eject(device)) => self.eject(device),
             Some(PlaceEvent::Dropped(to, files)) => self.take_dropped(to, files),
             Some(PlaceEvent::Menu(index, at)) => {
                 self.menu_place = Some(index);
@@ -683,12 +709,20 @@ impl Files {
         ui.refresh();
     }
 
-    /// Shows other folders in the tabs on a disk, which cannot leave while somebody looks at it.
-    fn leave_drive(&mut self, drive: &Drive) {
+    fn eject(&mut self, device: Device) {
+        self.leave_device(&device);
+        match device {
+            Device::Drive(drive) => self.drives.eject(drive),
+            Device::Server(server) => self.servers.leave(server),
+        }
+    }
+
+    /// Shows other folders in the tabs on a disk or server, which cannot go while somebody looks at it.
+    fn leave_device(&mut self, device: &Device) {
         self.watch.watch(None);
         let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         for tab in &mut self.tabs {
-            if tab.location.folder().is_some_and(|folder| is_on(folder, drive)) {
+            if tab.location.folder().is_some_and(|folder| device.holds(folder)) {
                 tab.go_to(Location::Folder(home.clone()));
             }
         }
@@ -721,6 +755,7 @@ impl Window for Files {
         self.follow_jobs();
         self.thumbnails.update();
         self.follow_drives();
+        self.follow_servers();
         self.follow_elsewhere();
         if self.watch.take_change() {
             self.list_places();
@@ -741,6 +776,7 @@ impl Window for Files {
             Location::Trash => trash::watched_folder(),
             Location::Recent => list_folder(recent::recent_list()),
             Location::Starred => list_folder(starred::starred_list()),
+            Location::Network => None,
         };
         self.watch.watch(folder);
     }
