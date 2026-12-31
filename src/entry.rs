@@ -3,13 +3,14 @@
 use std::{
     cmp::Ordering,
     fs, io,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use mime_guess::mime;
+use serde::{Deserialize, Serialize};
 
 use crate::trash::TrashItem;
 
@@ -123,8 +124,14 @@ pub struct Entry {
     pub is_link: bool,
     pub is_hidden: bool,
     pub size_bytes: u64,
+    /// How many files a folder has, once somebody counted them.
+    pub item_count: Option<usize>,
     pub modified_at: Option<SystemTime>,
+    pub accessed_at: Option<SystemTime>,
+    pub created_at: Option<SystemTime>,
     pub mode: u32,
+    pub user_id: u32,
+    pub group_id: u32,
     /// Where the file came from if it is in the trash.
     pub trashed: Option<TrashItem>,
 }
@@ -161,8 +168,13 @@ impl Entry {
             kind,
             is_link: own.is_symlink(),
             size_bytes: if data.is_file() { data.len() } else { 0 },
+            item_count: None,
             modified_at: data.modified().ok(),
+            accessed_at: data.accessed().ok(),
+            created_at: data.created().ok(),
             mode,
+            user_id: data.uid(),
+            group_id: data.gid(),
             trashed: None,
             path,
         })
@@ -172,18 +184,84 @@ impl Entry {
         self.kind == Kind::Folder
     }
 
+    /// Writes the size of a file or how many files are in a folder.
     pub fn size_text(&self) -> String {
         if self.is_folder() {
-            String::new()
+            self.item_count.map(items_text).unwrap_or_default()
         } else {
             size_text(self.size_bytes)
         }
     }
+}
 
-    pub fn modified_text(&self) -> String {
-        let time = self.modified_at.and_then(|time| Timestamp::try_from(time).ok());
-        time.map(|time| time_text(&time.to_zoned_datetime(TimeZone::system()), &ZonedDateTime::now()))
+pub fn items_text(count: usize) -> String {
+    if count == 1 {
+        "1 item".to_owned()
+    } else {
+        format!("{count} items")
+    }
+}
+
+/// Counts what the folders of a list hold as long as that is wanted, and returns whether all are counted.
+pub fn count_items(entries: &mut [Entry], is_wanted: &dyn Fn() -> bool) -> bool {
+    for entry in entries.iter_mut().filter(|entry| entry.is_folder()) {
+        if entry.item_count.is_some() {
+            continue;
+        }
+        if !is_wanted() {
+            return false;
+        }
+        entry.item_count = fs::read_dir(&entry.path).ok().map(Iterator::count);
+    }
+    true
+}
+
+/// How dates and times are written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimeStyle {
+    pub is_clock_24h: bool,
+    /// Whether the date is always written in full.
+    pub is_exact: bool,
+}
+
+impl TimeStyle {
+    pub fn text(self, time: Option<SystemTime>) -> String {
+        let time = time.and_then(|time| Timestamp::try_from(time).ok());
+        time.map(|time| self.format(&time.to_zoned_datetime(TimeZone::system()), &ZonedDateTime::now()))
             .unwrap_or_default()
+    }
+
+    /// Writes a time with its seconds.
+    pub fn full_text(self, time: Option<SystemTime>) -> String {
+        let time = time.and_then(|time| Timestamp::try_from(time).ok());
+        let clock = if self.is_clock_24h {
+            "%H:%M:%S"
+        } else {
+            "%-I:%M:%S\u{202f}%p"
+        };
+        time.map(|time| {
+            let time = time.to_zoned_datetime(TimeZone::system());
+            time.strftime(&format!("%-m/%-d/%Y, {clock}")).to_string()
+        })
+        .unwrap_or_default()
+    }
+
+    fn format(self, time: &ZonedDateTime, now: &ZonedDateTime) -> String {
+        const DAYS_WITH_NAME: i32 = 7;
+        let clock = if self.is_clock_24h { "%H:%M" } else { "%-I:%M\u{202f}%p" };
+        let days = now
+            .date()
+            .since(time.date())
+            .map_or(DAYS_WITH_NAME, |span| span.get_days());
+        let format = match days {
+            _ if self.is_exact => format!("%-m/%-d/%Y, {clock}"),
+            0 => format!("Today, {clock}"),
+            1 => format!("Yesterday, {clock}"),
+            2..DAYS_WITH_NAME => return format!("{days} days ago"),
+            _ if time.year() == now.year() => "%b %-d".to_owned(),
+            _ => "%b %-d, %Y".to_owned(),
+        };
+        time.strftime(&format).to_string()
     }
 }
 
@@ -223,19 +301,6 @@ pub fn size_text(bytes: u64) -> String {
     format!("{size:.1} {unit}")
 }
 
-fn time_text(time: &ZonedDateTime, now: &ZonedDateTime) -> String {
-    let yesterday = now.date().yesterday().ok();
-    if time.date() == now.date() {
-        time.strftime("Today %H:%M").to_string()
-    } else if Some(time.date()) == yesterday {
-        time.strftime("Yesterday %H:%M").to_string()
-    } else if time.year() == now.year() {
-        time.strftime("%b %-d %H:%M").to_string()
-    } else {
-        time.strftime("%b %-d, %Y").to_string()
-    }
-}
-
 /// Writes permissions the way the ls command does.
 pub fn permissions_text(mode: u32) -> String {
     const BITS: [char; 9] = ['r', 'w', 'x', 'r', 'w', 'x', 'r', 'w', 'x'];
@@ -247,18 +312,28 @@ pub fn permissions_text(mode: u32) -> String {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SortBy {
     #[default]
     Name,
     Modified,
     Size,
+    Kind,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Order {
     pub by: SortBy,
     pub is_reversed: bool,
+}
+
+/// Which files of a folder are shown, and in what order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Arrangement {
+    pub order: Order,
+    pub shows_hidden: bool,
+    pub has_folders_first: bool,
 }
 
 impl Order {
@@ -268,18 +343,23 @@ impl Order {
         self.by = by;
     }
 
-    /// Puts folders first and then follows the chosen column.
-    pub fn sort(self, entries: &mut [Entry]) {
+    pub fn sort(self, entries: &mut [Entry], has_folders_first: bool) {
         entries.sort_by(|a, b| {
             let by_column = match self.by {
                 SortBy::Name => Ordering::Equal,
                 // The newest and the largest are what a user looks for first.
                 SortBy::Modified => b.modified_at.cmp(&a.modified_at),
                 SortBy::Size => b.size_bytes.cmp(&a.size_bytes),
+                SortBy::Kind => a.kind.name().cmp(b.kind.name()),
             };
             let order = by_column.then_with(|| compare_names(&a.name, &b.name));
             let order = if self.is_reversed { order.reverse() } else { order };
-            b.is_folder().cmp(&a.is_folder()).then(order)
+            let by_folder = b.is_folder().cmp(&a.is_folder());
+            if has_folders_first {
+                by_folder.then(order)
+            } else {
+                order
+            }
         });
     }
 }
@@ -328,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn folders_stay_first_in_every_order() {
+    fn folders_stay_first_in_every_order_if_the_user_wants_that() {
         let entry = |name: &str, kind: Kind, size_bytes: u64| Entry {
             path: PathBuf::from(name),
             name: name.to_owned(),
@@ -336,8 +416,13 @@ mod tests {
             is_link: false,
             is_hidden: false,
             size_bytes,
+            item_count: None,
             modified_at: None,
+            accessed_at: None,
+            created_at: None,
             mode: 0,
+            user_id: 0,
+            group_id: 0,
             trashed: None,
         };
         let mut entries = [
@@ -347,11 +432,13 @@ mod tests {
         ];
         let mut order = Order::default();
         order.choose(SortBy::Size);
-        order.sort(&mut entries);
+        order.sort(&mut entries, true);
         assert_eq!(entries.each_ref().map(|entry| entry.name.as_str()), ["z", "b", "a"]);
         order.choose(SortBy::Size);
-        order.sort(&mut entries);
+        order.sort(&mut entries, true);
         assert_eq!(entries.each_ref().map(|entry| entry.name.as_str()), ["z", "a", "b"]);
+        Order::default().sort(&mut entries, false);
+        assert_eq!(entries.each_ref().map(|entry| entry.name.as_str()), ["a", "b", "z"]);
     }
 
     #[test]
@@ -366,9 +453,16 @@ mod tests {
                 .expect("the date is right")
         };
         let now = at(date(2026, 1, 1));
-        assert_eq!(time_text(&now, &now), "Today 09:05");
-        assert_eq!(time_text(&at(date(2025, 12, 31)), &now), "Yesterday 09:05");
-        assert_eq!(time_text(&at(date(2025, 12, 3)), &now), "Dec 3, 2025");
+        let style = TimeStyle::default();
+        assert_eq!(style.format(&now, &now), "Today, 9:05\u{202f}AM");
+        assert_eq!(style.format(&at(date(2025, 12, 31)), &now), "Yesterday, 9:05\u{202f}AM");
+        assert_eq!(style.format(&at(date(2025, 12, 29)), &now), "3 days ago");
+        assert_eq!(style.format(&at(date(2025, 12, 3)), &now), "Dec 3, 2025");
+        let exact = TimeStyle {
+            is_clock_24h: true,
+            is_exact: true,
+        };
+        assert_eq!(exact.format(&now, &now), "1/1/2026, 09:05");
     }
 
     #[test]

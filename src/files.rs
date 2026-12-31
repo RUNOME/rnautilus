@@ -1,6 +1,7 @@
 //! Copies, moves and deletes files without ever writing over another one.
 
 use std::{
+    collections::HashSet,
     fs::{self, File, FileTimes},
     io::{self, Read},
     os::unix::fs::{MetadataExt, symlink},
@@ -48,6 +49,47 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
         Err(Errno::INVAL | Errno::NOSYS) if fs::symlink_metadata(to).is_err() => fs::rename(from, to),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Gives files new names at once, where a new name may still belong to another one of them.
+pub fn rename_all(pairs: &[(PathBuf, PathBuf)]) -> Vec<io::Result<()>> {
+    let wanted: HashSet<&PathBuf> = pairs.iter().map(|(_, to)| to).collect();
+    let make_room = |(from, to): &(PathBuf, PathBuf)| {
+        if from == to || !wanted.contains(from) {
+            return Ok(from.clone());
+        }
+        let folder = from.parent().unwrap_or(Path::new("/"));
+        let waiting = free_path(folder, &format!(".{}.renaming", std::process::id()));
+        rename_new(from, &waiting).map(|()| waiting)
+    };
+    let waiting: Vec<io::Result<PathBuf>> = pairs.iter().map(make_room).collect();
+    let finish = |(place, (from, to)): (io::Result<PathBuf>, &(PathBuf, PathBuf))| {
+        let place = place?;
+        if place == *to {
+            return Ok(());
+        }
+        rename_new(&place, to).inspect_err(|_| {
+            if place != *from
+                && let Err(error) = rename_new(&place, from)
+            {
+                tracing::error!(%error, file = %place.display(), "A file cannot get its old name back");
+            }
+        })
+    };
+    waiting.into_iter().zip(pairs).map(finish).collect()
+}
+
+/// Makes a link to a file, with a name of its own if it is beside the file.
+pub fn link(file: &Path, folder: &Path) -> io::Result<PathBuf> {
+    let name = file.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy();
+    let name = if file.parent() == Some(folder) {
+        format!("Link to {name}")
+    } else {
+        name.into_owned()
+    };
+    let link = free_path(folder, &name);
+    symlink(file, &link)?;
+    Ok(link)
 }
 
 /// Deletes a file, a link or a folder with everything in it.
@@ -306,5 +348,38 @@ pub mod tests {
         fs::create_dir(&inner).expect("the folder is writable");
         assert!(is_inside(folder.path(), &inner) && is_inside(&inner, &inner));
         assert!(!is_inside(&inner, folder.path()));
+    }
+
+    #[test]
+    fn files_can_swap_their_names() {
+        let folder = TestFolder::new("swap");
+        let (a, b, c) = (folder.file("a", "1"), folder.file("b", "2"), folder.path().join("c"));
+        let read = |path: &Path| fs::read_to_string(path).expect("the file exists");
+        let results = rename_all(&[(a.clone(), b.clone()), (b.clone(), a.clone())]);
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!((read(&a), read(&b)), ("2".to_owned(), "1".to_owned()));
+        let results = rename_all(&[(a.clone(), b.clone()), (b.clone(), c.clone())]);
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!((read(&b), read(&c)), ("2".to_owned(), "1".to_owned()));
+    }
+
+    #[test]
+    fn a_file_keeps_its_name_when_the_new_one_is_taken() {
+        let folder = TestFolder::new("rename-taken");
+        let (a, b) = (folder.file("a", "1"), folder.file("b", "2"));
+        let c = folder.file("c", "3");
+        let results = rename_all(&[(a.clone(), b.clone()), (b.clone(), c.clone())]);
+        assert!(results[0].is_ok() && results[1].is_err());
+        assert_eq!(fs::read_to_string(&c).expect("the file exists"), "3");
+        assert_eq!(fs::read_dir(folder.path()).expect("it is readable").count(), 3);
+    }
+
+    #[test]
+    fn a_link_beside_its_file_has_its_own_name() {
+        let folder = TestFolder::new("link");
+        let file = folder.file("a.txt", "x");
+        let made = link(&file, folder.path()).expect("the folder is writable");
+        assert_eq!(made, folder.path().join("Link to a.txt"));
+        assert_eq!(fs::read_link(made).expect("it is a link"), file);
     }
 }

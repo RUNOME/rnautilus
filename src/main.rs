@@ -2,11 +2,11 @@
 
 mod app;
 mod archive;
-mod archive_dialogs;
+mod bookmarks;
+mod choices;
 mod chooser;
 mod chrome;
-mod collections;
-mod dialog;
+mod dialogs;
 mod drives;
 mod entry;
 mod file_manager;
@@ -15,12 +15,15 @@ mod filter;
 mod job;
 mod launch;
 mod loader;
-mod name_dialog;
-mod open_with;
+mod new_names;
+mod owners;
+mod permissions;
 mod places;
 mod portal;
+mod starred;
 mod tab;
 mod templates;
+mod tidy;
 mod trash;
 mod view;
 
@@ -71,11 +74,14 @@ fn take_archive(location: &mut Location) -> Option<PathBuf> {
 const APP_ID: &str = "org.runome.Nautilus";
 const WINDOW: WindowOptions = WindowOptions {
     app_id: APP_ID,
-    size: Size::new(920.0, 600.0),
+    size: Size::new(890.0, 550.0),
     min_size: Size::new(380.0, 260.0),
 };
 /// Answers programs that want the user to choose files.
 const PORTAL_OPTION: &str = "--portal";
+/// Follows the settings for old files.
+const TIDY_OPTION: &str = "--tidy";
+const EMPTY_TRASH_OPTION: &str = "--empty-trash";
 /// Shows the window for one such request, which comes from the input.
 const CHOOSER_OPTION: &str = "--choose";
 
@@ -88,6 +94,8 @@ fn main() -> ExitCode {
     let result = match env::args_os().nth(1) {
         Some(option) if option == PORTAL_OPTION => portal::run(),
         Some(option) if option == CHOOSER_OPTION => chooser::run(),
+        Some(option) if option == TIDY_OPTION => tidy::tidy(),
+        Some(option) if option == EMPTY_TRASH_OPTION => tidy::empty_trash(),
         Some(option) if option == SELECT_OPTION => show_selected(env::args_os().skip(2).map(PathBuf::from)),
         _ => show_files(),
     };

@@ -8,7 +8,7 @@ use std::{
     rc::Rc,
 };
 
-use super::{Format, Password, seven_zip, stopped, tar, zip};
+use super::{Format, Level, Password, seven_zip, stopped, tar, zip};
 use crate::files::{self, Watcher};
 
 /// What to pack and how.
@@ -17,6 +17,7 @@ pub struct Recipe {
     pub files: Vec<PathBuf>,
     pub target: PathBuf,
     pub format: Format,
+    pub level: Level,
     pub password: Option<Password>,
     pub hides_names: bool,
 }
@@ -124,9 +125,9 @@ impl Recipe {
         let watcher = Rc::new(RefCell::new(watcher));
         let output = BufWriter::new(File::create_new(work)?);
         let mut output = match self.format {
-            Format::Zip => zip::pack(output, sources, self.password.as_ref(), &watcher),
+            Format::Zip => zip::pack(output, sources, self, &watcher),
             Format::SevenZip => seven_zip::pack(output, sources, self, &watcher),
-            Format::Tar(packing) => tar::pack(output, sources, packing, &watcher),
+            Format::Tar(packing) => tar::pack(output, sources, packing, self.level, &watcher),
             Format::Single(_) | Format::Other => Err(super::unknown()),
         }?;
         output.flush()?;

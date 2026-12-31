@@ -10,6 +10,8 @@ use std::{
 
 use runome_settings_daemon::client::drives::{DRIVE_FOLDERS, Drive};
 
+use crate::bookmarks;
+
 /// File systems without files of the user.
 const SYSTEM_KINDS: [&str; 19] = [
     "autofs",
@@ -86,6 +88,9 @@ pub struct Place {
     /// What the place shows, or nothing for a disk that is not opened yet.
     pub location: Option<Location>,
     pub drive: Option<Drive>,
+    /// Whether a line separates the place from those above.
+    pub starts_section: bool,
+    pub is_bookmark: bool,
 }
 
 /// Finds a folder in the text of the settings file for user folders.
@@ -173,8 +178,11 @@ pub fn places(drives: &[Drive]) -> Vec<Place> {
         symbol,
         location: Some(location),
         drive: None,
+        starts_section: false,
+        is_bookmark: false,
     };
     let mut places = Vec::new();
+    let mut folders = Vec::new();
     if let Some(home) = env::home_dir() {
         let text = user_folders(&home);
         places.push(place(
@@ -191,13 +199,43 @@ pub fn places(drives: &[Drive]) -> Vec<Place> {
         for (key, symbol) in USER_FOLDERS {
             if let Some(path) = user_folder(&text, key, &home) {
                 let location = Location::Folder(path);
-                places.push(place(location.name(), symbol, location));
+                folders.push(place(location.name(), symbol, location));
             }
         }
     }
     places.push(place("Trash".to_owned(), "user-trash-symbolic", Location::Trash));
+    let is_known = |folder: &Path| {
+        let known = places.iter().chain(&folders);
+        known
+            .filter_map(|place| place.location.as_ref()?.folder())
+            .any(|known| known == folder)
+    };
+    let own: Vec<Place> = bookmarks::all()
+        .into_iter()
+        .filter(|bookmark| bookmark.folder.is_dir() && !is_known(&bookmark.folder))
+        .map(|bookmark| {
+            let location = Location::Folder(bookmark.folder);
+            let name = if bookmark.name.is_empty() {
+                location.name()
+            } else {
+                bookmark.name
+            };
+            Place {
+                is_bookmark: true,
+                ..place(name, "folder-symbolic", location)
+            }
+        })
+        .collect();
+    folders.extend(own);
+    if let Some(first) = folders.first_mut() {
+        first.starts_section = true;
+    }
+    places.append(&mut folders);
     let root = Location::Folder(PathBuf::from("/"));
-    places.push(place("Computer".to_owned(), "drive-harddisk-symbolic", root));
+    places.push(Place {
+        starts_section: true,
+        ..place("Computer".to_owned(), "drive-harddisk-symbolic", root)
+    });
     places.extend(drives.iter().map(|drive| Place {
         name: drive.name.clone(),
         symbol: if drive.is_disc {
@@ -207,6 +245,8 @@ pub fn places(drives: &[Drive]) -> Vec<Place> {
         },
         location: drive.folder.clone().map(Location::Folder),
         drive: Some(drive.clone()),
+        starts_section: false,
+        is_bookmark: false,
     }));
     // Folders of other computers and programs are no disks, so only the system's list has them.
     let is_other = |folder: &PathBuf| {

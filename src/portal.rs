@@ -91,7 +91,7 @@ fn without_mnemonics(label: &str) -> String {
 }
 
 impl Options {
-    fn request(self, title: &str, purpose: Purpose) -> ChooserRequest {
+    fn request(self, parent: &str, title: &str, purpose: Purpose) -> ChooserRequest {
         let usual = match purpose {
             Purpose::OpenFiles => ("Open File", "Open"),
             Purpose::OpenFolders => ("Open Folder", "Select"),
@@ -114,6 +114,7 @@ impl Options {
         let choices = self.choices.unwrap_or_default().into_iter();
         ChooserRequest {
             title: or_usual(title.to_owned(), usual.0),
+            parent: parent.to_owned(),
             accept_label: or_usual(without_mnemonics(&self.accept_label.unwrap_or_default()), usual.1),
             takes_many: self.multiple.unwrap_or(false) && matches!(purpose, Purpose::OpenFiles | Purpose::OpenFolders),
             purpose,
@@ -198,7 +199,7 @@ impl FileChooser {
         &self,
         handle: OwnedObjectPath,
         _app_id: &str,
-        _parent_window: &str,
+        parent_window: &str,
         title: &str,
         options: Options,
         #[zbus(object_server)] server: &ObjectServer,
@@ -208,33 +209,38 @@ impl FileChooser {
         } else {
             Purpose::OpenFiles
         };
-        Self::choose(server, handle, options.request(title, purpose)).await
+        Self::choose(server, handle, options.request(parent_window, title, purpose)).await
     }
 
     async fn save_file(
         &self,
         handle: OwnedObjectPath,
         _app_id: &str,
-        _parent_window: &str,
+        parent_window: &str,
         title: &str,
         options: Options,
         #[zbus(object_server)] server: &ObjectServer,
     ) -> fdo::Result<(u32, Results)> {
-        Self::choose(server, handle, options.request(title, Purpose::SaveFile)).await
+        Self::choose(server, handle, options.request(parent_window, title, Purpose::SaveFile)).await
     }
 
     async fn save_files(
         &self,
         handle: OwnedObjectPath,
         _app_id: &str,
-        _parent_window: &str,
+        parent_window: &str,
         title: &str,
         mut options: Options,
         #[zbus(object_server)] server: &ObjectServer,
     ) -> fdo::Result<(u32, Results)> {
         let files = options.files.take().unwrap_or_default().into_iter();
         let names = files.map(|file| name_from(&path_from(file))).collect();
-        Self::choose(server, handle, options.request(title, Purpose::SaveFiles(names))).await
+        Self::choose(
+            server,
+            handle,
+            options.request(parent_window, title, Purpose::SaveFiles(names)),
+        )
+        .await
     }
 }
 
@@ -278,7 +284,7 @@ mod tests {
             ]),
             ..Options::default()
         };
-        let request = options.request("", Purpose::SaveFile);
+        let request = options.request("", "", Purpose::SaveFile);
         assert_eq!(request.title, "Save File");
         assert_eq!(request.accept_label, "Import _all");
         assert_eq!(request.folder, Some(PathBuf::from("/tmp")));
@@ -294,7 +300,7 @@ mod tests {
             current_filter: Some(filter("gif")),
             ..Options::default()
         };
-        let request = options.request("Pick", Purpose::OpenFiles);
+        let request = options.request("", "Pick", Purpose::OpenFiles);
         assert_eq!((request.filters, request.filter), (vec![filter("gif")], 0));
         assert_eq!(
             (request.title.as_str(), request.accept_label.as_str()),
@@ -308,7 +314,7 @@ mod tests {
             current_name: Some("../../etc/passwd".to_owned()),
             ..Options::default()
         };
-        assert_eq!(options.request("", Purpose::SaveFile).name, "passwd");
+        assert_eq!(options.request("", "", Purpose::SaveFile).name, "passwd");
         assert_eq!(name_from(&path_from(b"/a/..\0".to_vec())), "");
     }
 }

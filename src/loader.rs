@@ -11,35 +11,63 @@ use std::{
         mpsc::{Receiver, Sender, channel},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use rtk::window::Waker;
-use rustix::fs::inotify::{self, CreateFlags, Reader, WatchFlags};
+use rtk::{recent, window::Waker};
+use rustix::fs::{
+    inotify::{self, CreateFlags, Reader, WatchFlags},
+    statfs,
+};
 
 use crate::{
-    collections,
-    entry::{Entry, read_folder},
+    choices::Reach,
+    entry::{Entry, count_items, read_folder},
     files::reason,
     places::Location,
-    trash,
+    starred, trash,
 };
 
+/// Counting what is in folders may hold back the list for this long.
+const COUNT_PATIENCE: Duration = Duration::from_millis(40);
 /// More hits than this help nobody.
 const MAX_HITS: usize = 1000;
 /// Changes that come close together lead to one new look at the folder.
 const CHANGE_PAUSE: Duration = Duration::from_millis(200);
 const CHANGE_BUFFER_BYTES: usize = 4096;
 
+/// How much work the user wants for a list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Effort {
+    pub search_below: Reach,
+    pub counts: Reach,
+}
+
 /// What to look for and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wanted {
     pub location: Location,
     pub search: String,
+    pub effort: Effort,
+}
+
+/// Returns whether a folder is on another computer, where everything takes longer.
+pub fn is_far(folder: &Path) -> bool {
+    const NFS: u32 = 0x6969;
+    const SMB: u32 = 0x517B;
+    const SMB2: u32 = 0xFE53_4D42;
+    const CIFS: u32 = 0xFF53_4D42;
+    /// Programs that stand for a disk, which mostly reach other computers.
+    const FUSE: u32 = 0x6573_5546;
+    // The numbers have 32 bits, but the system gives them with more.
+    let kind = statfs(folder).map(|system| system.f_type as u32);
+    kind.is_ok_and(|kind| [NFS, SMB, SMB2, CIFS, FUSE].contains(&kind))
 }
 
 pub struct Listing {
     pub wanted: Wanted,
+    /// Whether the folder is on another computer.
+    pub is_far: bool,
     pub entries: Result<Vec<Entry>, String>,
 }
 
@@ -74,8 +102,15 @@ fn known_entries(files: Vec<PathBuf>, text: &str) -> Vec<Entry> {
         .collect()
 }
 
+/// A name that is looked for, while somebody still wants to know it.
+struct Search<'a> {
+    text: &'a str,
+    is_wanted: &'a dyn Fn() -> bool,
+    looks_below: bool,
+}
+
 /// Looks for a name in a folder and everything below it.
-fn search_folder(folder: &Path, text: &str, is_wanted: &dyn Fn() -> bool, hits: &mut Vec<Entry>) {
+fn search_folder(folder: &Path, search: &Search, hits: &mut Vec<Entry>) {
     let Ok(entries) = read_folder(folder) else {
         return;
     };
@@ -84,15 +119,15 @@ fn search_folder(folder: &Path, text: &str, is_wanted: &dyn Fn() -> bool, hits: 
         if entry.is_folder() && !entry.is_link {
             folders.push(entry.path.clone());
         }
-        if entry.name.to_lowercase().contains(text) {
+        if entry.name.to_lowercase().contains(search.text) {
             hits.push(entry);
         }
     }
-    for folder in folders {
-        if hits.len() >= MAX_HITS || !is_wanted() {
+    for folder in folders.into_iter().filter(|_| search.looks_below) {
+        if hits.len() >= MAX_HITS || !(search.is_wanted)() {
             break;
         }
-        search_folder(&folder, text, is_wanted, hits);
+        search_folder(&folder, search, hits);
     }
     hits.truncate(MAX_HITS);
 }
@@ -105,16 +140,21 @@ fn load(wanted: &Wanted, is_wanted: &dyn Fn() -> bool) -> Result<Vec<Entry>, Str
             entries.retain(|entry| entry.name.to_lowercase().contains(&text));
             Ok(entries)
         }
-        Location::Recent => collections::recent()
+        Location::Recent => recent::recent()
             .map(|files| known_entries(files, &text))
             .map_err(|error| reason(&error)),
-        Location::Starred => collections::starred()
+        Location::Starred => starred::starred()
             .map(|files| known_entries(files, &text))
             .map_err(|error| reason(&error)),
         Location::Folder(folder) if text.is_empty() => read_folder(folder).map_err(|error| reason(&error)),
         Location::Folder(folder) => {
             let mut hits = Vec::new();
-            search_folder(folder, &text, is_wanted, &mut hits);
+            let search = Search {
+                text: &text,
+                is_wanted,
+                looks_below: wanted.effort.search_below.covers(is_far(folder)),
+            };
+            search_folder(folder, &search, &mut hits);
             Ok(hits)
         }
     }
@@ -136,11 +176,35 @@ impl Loader {
         let (latest, sender, waker) = (Arc::clone(&self.latest), self.sender.clone(), self.waker.clone());
         let work = move || {
             let is_wanted = || latest.load(Ordering::Relaxed) == number;
-            let entries = load(&wanted, &is_wanted);
-            // The tab may be closed by now, and then nobody needs the result.
-            if sender.send((number, Listing { wanted, entries })).is_ok() {
-                waker.wake();
+            let mut entries = load(&wanted, &is_wanted);
+            let is_far = wanted.location.folder().is_some_and(is_far);
+            let hand_over = |entries| {
+                let wanted = wanted.clone();
+                // The tab may be closed by now, and then nobody needs the result.
+                if sender
+                    .send((
+                        number,
+                        Listing {
+                            wanted,
+                            is_far,
+                            entries,
+                        },
+                    ))
+                    .is_ok()
+                {
+                    waker.wake();
+                }
+            };
+            let has_counts = wanted.effort.counts.covers(is_far);
+            if let (true, Ok(list)) = (has_counts, &mut entries) {
+                let started = Instant::now();
+                let is_quick = || is_wanted() && started.elapsed() < COUNT_PATIENCE;
+                if !count_items(list, &is_quick) {
+                    hand_over(Ok(list.clone()));
+                    count_items(list, &is_wanted);
+                }
             }
+            hand_over(entries);
         };
         if let Err(error) = thread::Builder::new().name("folder".to_owned()).spawn(work) {
             tracing::error!(%error, "A folder cannot be read");
@@ -238,10 +302,19 @@ mod tests {
         }
         std::os::unix::fs::symlink(folder.path(), folder.path().join("one/loop")).expect("the folder is writable");
         let mut hits = Vec::new();
-        search_folder(folder.path(), "note", &|| true, &mut hits);
+        let mut search = Search {
+            text: "note",
+            is_wanted: &|| true,
+            looks_below: true,
+        };
+        search_folder(folder.path(), &search, &mut hits);
         let mut names: Vec<&str> = hits.iter().map(|hit| hit.name.as_str()).collect();
         names.sort_unstable();
         assert_eq!(names, ["Note.txt", "my note"]);
+        search.looks_below = false;
+        let mut hits = Vec::new();
+        search_folder(folder.path(), &search, &mut hits);
+        assert_eq!(hits.len(), 1);
     }
 
     #[test]
@@ -249,6 +322,7 @@ mod tests {
         let wanted = Wanted {
             location: Location::Folder(PathBuf::from("/no/such/folder")),
             search: String::new(),
+            effort: Effort::default(),
         };
         assert!(load(&wanted, &|| true).is_err());
     }

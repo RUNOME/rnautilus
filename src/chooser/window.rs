@@ -12,7 +12,7 @@ use std::{
 
 use rlibadwaita::widgets::{
     Answer, ButtonKind, FieldEvent, HeaderBar, Menu, MenuItem, Question, ScrollArea, Style, StyleWatch, TextField,
-    Thumbnails, button, symbol_button,
+    Thumbnails, button, disabled_button, flat_button,
 };
 use rtk::{
     Color, Rect,
@@ -22,13 +22,14 @@ use rtk::{
 
 use super::{ChooserAnswer, ChooserRequest, Purpose};
 use crate::{
-    chrome::{self, PlaceEvent},
+    choices::Choices,
+    chrome::{self, PathEvent, PlaceEvent},
+    dialogs::{self, FileDialog, NameDialog},
     drives::DriveList,
-    entry::Order,
+    entry::TimeStyle,
     files,
     filter::Shown,
     loader::FolderWatch,
-    name_dialog::{NameDialog, NameEvent},
     places::{Location, Place, places},
     tab::Tab,
     view::{self, ViewEvent, ViewKind},
@@ -43,6 +44,8 @@ const NAME_FIELD: &str = "chooser-name";
 /// Something the user can set besides the files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Setting {
+    /// The menu of the folder.
+    View,
     Filter,
     /// The place in the list of choices.
     Choice(usize),
@@ -63,9 +66,8 @@ pub struct ChooserWindow {
     places_scroll: ScrollArea,
     watch: FolderWatch,
     thumbnails: Thumbnails,
-    view: ViewKind,
-    order: Order,
-    shows_hidden: bool,
+    /// What the user chose for the file manager, which this window changes only for itself.
+    choices: Choices,
     search: TextField,
     name: TextField,
     /// The file whose name was put into the field last.
@@ -114,7 +116,12 @@ impl ChooserWindow {
         waker: Waker,
         wait_for_end: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        let mut tab = Tab::new(Location::Folder(start_folder(&request)), waker.clone());
+        let choices = Choices::load();
+        let mut tab = Tab::new(
+            Location::Folder(start_folder(&request)),
+            choices.effort(),
+            waker.clone(),
+        );
         tab.takes_one = !request.takes_many;
         tab.takes_drops = false;
         tab.shown = shown_files(&request);
@@ -139,9 +146,7 @@ impl ChooserWindow {
             places_scroll: ScrollArea::default(),
             watch: FolderWatch::start(waker.clone())?,
             thumbnails: Thumbnails::start(waker)?,
-            view: ViewKind::List,
-            order: Order::default(),
-            shows_hidden: false,
+            choices,
             search: TextField::default(),
             name,
             named_after: None,
@@ -268,8 +273,8 @@ impl ChooserWindow {
             }
         }
         if ui.shortcut(Modifiers::CTRL, Keysym::h) {
-            self.shows_hidden = !self.shows_hidden;
-            self.tab.arrange(self.order, self.shows_hidden);
+            self.choices.shows_hidden = !self.choices.shows_hidden;
+            self.tab.arrange(self.choices.arrangement());
         }
         if ui.shortcut(Modifiers::CTRL, Keysym::f) {
             chrome::toggle_search(ui, &mut self.tab, &mut self.search);
@@ -289,28 +294,37 @@ impl ChooserWindow {
             self.new_folder = Some(NameDialog::new_folder(self.folder().to_owned()));
             ui.refresh();
         }
-        let (symbol, other) = match self.view {
+        let (symbol, other) = match self.choices.view {
             ViewKind::Icons => ("view-list-symbolic", ViewKind::List),
             ViewKind::List => ("view-grid-symbolic", ViewKind::Icons),
         };
         if header.end_button(ui, style, "view", symbol).is_clicked {
-            self.view = other;
+            self.choices.view = other;
             ui.refresh();
         }
         let is_searching = self.tab.search.is_some();
         let place = header.place_end(HeaderBar::BUTTON_SIZE);
-        if symbol_button(ui, style, Id::new("find"), place, "edit-find-symbolic", is_searching).is_clicked {
+        if chrome::search_button(ui, style, place, is_searching) {
             chrome::toggle_search(ui, &mut self.tab, &mut self.search);
             ui.refresh();
         }
-        chrome::path_or_search(ui, style, header.free_area(), &mut self.tab, &mut self.search);
+        let place = header.free_area();
+        if let Some(PathEvent::Menu(button)) = chrome::path_or_search(ui, style, place, &mut self.tab, &mut self.search)
+        {
+            self.menu.open_below(Setting::View, button);
+        }
         header.move_window(ui);
         rest
     }
 
     /// Lists what can be set, with the text on its button.
     fn settings(&self) -> Vec<(Setting, String)> {
-        let filter = self.request.filters.get(self.request.filter);
+        // The filter is beside the last button if there is no name in its place.
+        let filter = self
+            .request
+            .filters
+            .get(self.request.filter)
+            .filter(|_| self.has_name());
         let filter = filter.map(|filter| (Setting::Filter, filter.name.clone()));
         let choices = self.request.choices.iter().enumerate();
         let choices = choices.map(|(index, choice)| {
@@ -326,34 +340,18 @@ impl ChooserWindow {
         ui.canvas.fill(bar, style.palette.header_bar);
         let bar = bar.inset(PADDING);
         let label = self.request.accept_label.clone();
-        let mut width = |text: &str| {
-            let needed = ui.text.measure(text, style.bold()).width + BUTTON_PADDING * 2.0;
-            needed.max(MIN_BUTTON_WIDTH)
-        };
-        let (accept_width, cancel_width) = (width(&label), width("Cancel"));
+        let needed = ui.text.measure(&label, style.bold()).width + BUTTON_PADDING * 2.0;
+        let accept_width = needed.max(MIN_BUTTON_WIDTH);
         let accept_place = Rect::new(bar.right() - accept_width, bar.y, accept_width, bar.height);
-        let cancel_place = Rect::new(accept_place.x - PADDING - cancel_width, bar.y, cancel_width, bar.height);
-        let kind = if self.can_accept() {
-            ButtonKind::Suggested
-        } else {
-            ButtonKind::Normal
-        };
+        let accept = Id::new("chooser-accept");
+        let kind = ButtonKind::Suggested;
         let mut decision = None;
-        let cancel = button(
-            ui,
-            style,
-            Id::new("chooser-cancel"),
-            cancel_place,
-            "Cancel",
-            ButtonKind::Normal,
-        );
-        if cancel.is_clicked {
-            decision = Some(Decision::Cancel);
-        }
-        if button(ui, style, Id::new("chooser-accept"), accept_place, &label, kind).is_clicked {
+        if !self.can_accept() {
+            disabled_button(ui, style, accept, accept_place, &label, kind);
+        } else if button(ui, style, accept, accept_place, &label, kind).is_clicked {
             decision = Some(Decision::Accept);
         }
-        let place = Rect::new(bar.x, bar.y, cancel_place.x - PADDING - bar.x, bar.height);
+        let place = Rect::new(bar.x, bar.y, accept_place.x - PADDING - bar.x, bar.height);
         if self.has_name() {
             match self.name.show(ui, style, Id::new(NAME_FIELD), place, "Name") {
                 Some(FieldEvent::Submitted) => decision = Some(Decision::Accept),
@@ -361,12 +359,38 @@ impl ChooserWindow {
                 Some(FieldEvent::Changed) => self.problem.clear(),
                 None => {}
             }
+        } else if let Some(filter) = self.request.filters.get(self.request.filter) {
+            let name = filter.name.clone();
+            self.filter_button(ui, style, place, &name);
         }
         let above = self.setting_buttons(ui, style, above);
         if !self.problem.is_empty() {
             chrome::status(ui, style, above, &self.problem);
         }
         (above, decision)
+    }
+
+    /// Draws the button with the list of filters at the start of an area.
+    fn filter_button(&mut self, ui: &mut Ui, style: &Style, area: Rect, name: &str) {
+        const ARROW_WIDTH: f32 = 30.0;
+        const EDGE: f32 = 12.0;
+        let text_width = ui.text.measure(name, style.bold()).width.ceil();
+        let (place, _) = area.split_left((text_width + EDGE + ARROW_WIDTH).min(area.width));
+        let response = flat_button(ui, style, Id::new(Setting::Filter), place, name, false);
+        let (text, arrow) = place.split_left(place.width - ARROW_WIDTH);
+        let text = Rect::new(text.x + EDGE, text.y, text.width - EDGE, text.height);
+        ui.text.draw(ui.canvas, name, text, style.bold());
+        style.symbol(ui, "pan-down-symbolic", arrow, style.palette.text);
+        if response.is_clicked {
+            self.use_setting(Setting::Filter, place);
+            self.focus_files(ui);
+        }
+    }
+
+    /// Leaves the button that was used, because the Enter key accepts the files.
+    fn focus_files(&self, ui: &mut Ui) {
+        ui.focus(Id::new(if self.has_name() { NAME_FIELD } else { "files" }));
+        ui.refresh();
     }
 
     /// Draws the other questions in as many rows as they need and returns the rest of the area.
@@ -394,9 +418,7 @@ impl ChooserWindow {
             let place = Rect::new(x, bar.y + PADDING + row as f32 * row_height, width, BAR_HEIGHT);
             if button(ui, style, Id::new(setting), place, &text, ButtonKind::Normal).is_clicked {
                 self.use_setting(setting, place);
-                // The Enter key accepts the files again and does not press this button.
-                ui.focus(Id::new(if self.has_name() { NAME_FIELD } else { "files" }));
-                ui.refresh();
+                self.focus_files(ui);
             }
         }
         above
@@ -411,11 +433,40 @@ impl ChooserWindow {
         }
     }
 
+    fn show_folder_menu(&mut self, ui: &mut Ui, style: &Style) {
+        #[derive(Clone, Copy)]
+        enum Action {
+            NewFolder,
+            Reload,
+            ShowHidden,
+        }
+        let items = [
+            MenuItem::new("New Folder…", "Shift+Ctrl+N", Action::NewFolder),
+            MenuItem::new("Reload", "F5", Action::Reload),
+            MenuItem::Line,
+            MenuItem::new("Show Hidden Files", "Ctrl+H", Action::ShowHidden).check(self.choices.shows_hidden),
+        ];
+        match self.menu.show(ui, style, &items) {
+            Some(Action::NewFolder) => self.new_folder = Some(NameDialog::new_folder(self.folder().to_owned())),
+            Some(Action::Reload) => self.tab.reload(),
+            Some(Action::ShowHidden) => {
+                self.choices.shows_hidden = !self.choices.shows_hidden;
+                self.tab.arrange(self.choices.arrangement());
+            }
+            None => {}
+        }
+    }
+
     fn show_menu(&mut self, ui: &mut Ui, style: &Style) {
         let Some(setting) = self.menu.kind() else {
             return;
         };
+        if setting == Setting::View {
+            self.show_folder_menu(ui, style);
+            return;
+        }
         let names: Vec<String> = match setting {
+            Setting::View => Vec::new(),
             Setting::Filter => self.request.filters.iter().map(|filter| filter.name.clone()).collect(),
             Setting::Choice(index) => {
                 let values = self.request.choices[index].values.iter();
@@ -431,10 +482,11 @@ impl ChooserWindow {
             return;
         };
         match setting {
+            Setting::View => {}
             Setting::Filter => {
                 self.request.filter = chosen;
                 self.tab.shown = shown_files(&self.request);
-                self.tab.arrange(self.order, self.shows_hidden);
+                self.tab.arrange(self.choices.arrangement());
             }
             Setting::Choice(index) => {
                 let choice = &mut self.request.choices[index];
@@ -464,25 +516,34 @@ impl ChooserWindow {
         self.follow_keys(ui);
         let mut area = ui.area;
         if area.width >= chrome::MIN_SIDEBAR_WINDOW {
-            let (side, rest) = area.split_left(chrome::SIDEBAR_WIDTH);
+            let (side, rest) = area.split_left(chrome::sidebar_width(area.width));
             area = rest;
             self.sidebar(ui, style, side);
         }
         let rest = self.header(ui, style, area);
         let (rest, mut decision) = self.bottom(ui, style, rest);
         let look = view::Look {
-            kind: self.view,
-            order: self.order,
+            kind: self.choices.view,
+            icon_px: self.choices.icon_px(self.choices.view),
+            order: self.choices.order,
             starred: &[],
+            captions: &self.choices.captions,
+            times: TimeStyle {
+                is_clock_24h: false,
+                is_exact: self.choices.has_exact_times,
+            },
+            opens_with_one_click: false,
+            has_thumbnails: self.choices.thumbnails.covers(self.tab.is_far),
         };
-        let event = view::show(ui, style, rest, &mut self.tab, look, &mut self.thumbnails);
+        let event = view::show(ui, style, rest, &mut self.tab, &look, &mut self.thumbnails).event;
         match event {
             Some(ViewEvent::Open) => self.open_selected(),
             Some(ViewEvent::Sort(by)) => {
-                self.order.choose(by);
-                self.tab.arrange(self.order, self.shows_hidden);
+                self.choices.order.choose(by);
+                self.tab.arrange(self.choices.arrangement());
             }
-            Some(ViewEvent::FileMenu(_) | ViewEvent::FolderMenu(_) | ViewEvent::Dropped(..)) | None => {}
+            Some(ViewEvent::FileMenu(_) | ViewEvent::FolderMenu(_) | ViewEvent::Dropped(..) | ViewEvent::Star(_))
+            | None => {}
         }
         if event.is_some() {
             ui.refresh();
@@ -520,7 +581,7 @@ impl ChooserWindow {
         match event {
             Some(PlaceEvent::Go(location)) => self.tab.go_to(location),
             Some(PlaceEvent::OpenDrive(drive)) => self.drives.open(drive),
-            Some(PlaceEvent::Eject(_) | PlaceEvent::Dropped(..)) | None => return,
+            Some(PlaceEvent::Eject(_) | PlaceEvent::Dropped(..) | PlaceEvent::Menu(..)) | None => return,
         }
         ui.refresh();
     }
@@ -538,13 +599,13 @@ impl ChooserWindow {
     }
 
     fn show_new_folder(&mut self, ui: &mut Ui, style: &Style) {
-        let Some(event) = self.new_folder.as_mut().and_then(|dialog| dialog.show(ui, style)) else {
+        let Some(decision) = self.new_folder.as_mut().and_then(|dialog| dialog.show(ui, style)) else {
             return;
         };
         self.new_folder = None;
         ui.focus(Id::new("files"));
         ui.refresh();
-        let NameEvent::Chosen(path) = event else {
+        let dialogs::Decision::Named(_, path) = decision else {
             return;
         };
         match fs::create_dir(&path) {
@@ -596,7 +657,7 @@ impl App for ChooserWindow {
             self.tab.reload();
         }
         self.follow_drives();
-        self.tab.update(self.order, self.shows_hidden);
+        self.tab.update(self.choices.arrangement());
         let is_covered = self.menu.is_open() || self.new_folder.is_some() || self.replacing.is_some();
         ui.covered(is_covered, |ui| self.content(ui, &style));
         self.show_menu(ui, &style);

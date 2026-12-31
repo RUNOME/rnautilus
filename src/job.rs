@@ -1,7 +1,7 @@
 //! Work with files that goes on while the window stays usable.
 
 use std::{
-    io,
+    fs, io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -16,6 +16,7 @@ use rtk::window::Waker;
 use crate::{
     archive::{self, Failure, Password, Recipe},
     files::{self, Watcher},
+    permissions,
     trash::{self, TrashItem},
 };
 
@@ -45,6 +46,24 @@ pub enum Task {
     Purge(Vec<TrashItem>),
     /// Moves files from the first place of each pair to the second.
     MoveBack(Vec<(PathBuf, PathBuf)>),
+    /// Gives files the second name of each pair.
+    Rename(Vec<(PathBuf, PathBuf)>),
+    /// Makes a folder and moves files into it.
+    Gather {
+        files: Vec<PathBuf>,
+        folder: PathBuf,
+    },
+    /// Moves files back out of a folder, which goes if nothing else is in it.
+    Scatter {
+        pairs: Vec<(PathBuf, PathBuf)>,
+        folder: PathBuf,
+    },
+    Link {
+        files: Vec<PathBuf>,
+        to: PathBuf,
+    },
+    /// Gives everything in folders the rights of the folders.
+    Spread(Vec<PathBuf>),
     Pack(Recipe),
     /// Takes everything out of archives.
     Unpack {
@@ -69,6 +88,8 @@ pub struct Finished {
     pub undo: Option<Task>,
     /// Files at their new place.
     pub created: Vec<PathBuf>,
+    /// Says what happened when nothing on the screen shows it.
+    pub notice: Option<String>,
     /// Archives that need a password, with their target and whether the one they got was wrong.
     pub locked: Vec<(PathBuf, PathBuf, bool)>,
 }
@@ -119,7 +140,11 @@ impl Task {
             Task::Transfer(..) => "Copying files",
             Task::Trash(_) => "Moving files to the trash",
             Task::Delete(_) | Task::Purge(_) => "Deleting files",
-            Task::Restore(_) | Task::MoveBack(_) => "Putting files back",
+            Task::Restore(_) | Task::MoveBack(_) | Task::Scatter { .. } => "Putting files back",
+            Task::Rename(_) => "Renaming files",
+            Task::Gather { .. } => "Moving files",
+            Task::Link { .. } => "Creating links",
+            Task::Spread(_) => "Changing permissions",
             Task::Pack(_) => "Compressing files",
             Task::Unpack { .. } => "Extracting files",
         }
@@ -252,6 +277,113 @@ impl Worker {
             undo: (!created.is_empty()).then(|| Task::Trash(created.clone())),
             created,
             locked,
+            notice: None,
+        }
+    }
+
+    /// Moves files one by one and returns what takes that back, with the problems.
+    fn move_pairs(&mut self, pairs: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
+        let mut moved = Vec::new();
+        let problems = self.each(
+            pairs,
+            |(from, _)| from,
+            |worker, (from, to)| {
+                files::move_to(from, to, worker)?;
+                moved.push((to.clone(), from.clone()));
+                Ok(())
+            },
+        );
+        (moved, problems)
+    }
+
+    fn gather(&mut self, files: &[PathBuf], folder: &Path) -> Finished {
+        if let Err(error) = fs::create_dir(folder) {
+            return Finished {
+                problems: vec![explain(folder, &error)],
+                ..Finished::default()
+            };
+        }
+        let pairs: Vec<(PathBuf, PathBuf)> = files
+            .iter()
+            .filter_map(|file| Some((file.clone(), folder.join(file.file_name()?))))
+            .collect();
+        let (pairs, problems) = self.move_pairs(&pairs);
+        let folder = folder.to_owned();
+        Finished {
+            problems,
+            created: vec![folder.clone()],
+            undo: Some(Task::Scatter { pairs, folder }),
+            ..Finished::default()
+        }
+    }
+
+    fn scatter(&mut self, pairs: &[(PathBuf, PathBuf)], folder: &Path) -> Finished {
+        let (moved, mut problems) = self.move_pairs(pairs);
+        let created: Vec<PathBuf> = moved.into_iter().map(|(place, _)| place).collect();
+        let is_empty = fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none());
+        if is_empty && let Err(error) = fs::remove_dir(folder) {
+            problems.push(explain(folder, &error));
+        }
+        Finished {
+            problems,
+            undo: (!created.is_empty() && is_empty).then(|| Task::Gather {
+                files: created.clone(),
+                folder: folder.to_owned(),
+            }),
+            created,
+            ..Finished::default()
+        }
+    }
+
+    fn rename(&mut self, pairs: &[(PathBuf, PathBuf)]) -> Finished {
+        let mut finished = Finished::default();
+        let mut renamed = Vec::new();
+        for ((from, to), result) in pairs.iter().zip(files::rename_all(pairs)) {
+            match result {
+                Ok(()) => {
+                    renamed.push((to.clone(), from.clone()));
+                    finished.created.push(to.clone());
+                }
+                Err(error) => finished.problems.push(explain(from, &error)),
+            }
+        }
+        finished.undo = (!renamed.is_empty()).then_some(Task::Rename(renamed));
+        finished
+    }
+
+    fn link(&mut self, files: &[PathBuf], to: &Path) -> Finished {
+        let mut created = Vec::new();
+        let problems = self.each(files, PathBuf::as_path, |_, file| {
+            created.push(files::link(file, to)?);
+            Ok(())
+        });
+        Finished {
+            problems,
+            undo: (!created.is_empty()).then(|| Task::Trash(created.clone())),
+            created,
+            ..Finished::default()
+        }
+    }
+
+    fn trash(&mut self, paths: &[PathBuf]) -> Finished {
+        let mut items = Vec::new();
+        let problems = self.each(paths, PathBuf::as_path, |_, path| {
+            items.push(trash::put(path)?);
+            Ok(())
+        });
+        let notice = match &items[..] {
+            [] => None,
+            [only] => {
+                let name = only.origin.file_name().unwrap_or_default().to_string_lossy();
+                Some(format!("“{name}” moved to trash"))
+            }
+            several => Some(format!("{} files moved to trash", several.len())),
+        };
+        Finished {
+            problems,
+            undo: (!items.is_empty()).then_some(Task::Restore(items)),
+            notice,
+            ..Finished::default()
         }
     }
 
@@ -260,18 +392,15 @@ impl Worker {
             Task::Transfer(transfer, conflict) => self.transfer(transfer, *conflict),
             Task::Pack(recipe) => self.pack(recipe),
             Task::Unpack { archives, to, password } => self.unpack(archives, to, password.as_ref()),
-            Task::Trash(paths) => {
-                let mut items = Vec::new();
-                let problems = self.each(paths, PathBuf::as_path, |_, path| {
-                    items.push(trash::put(path)?);
-                    Ok(())
-                });
-                Finished {
-                    problems,
-                    undo: (!items.is_empty()).then_some(Task::Restore(items)),
-                    ..Finished::default()
-                }
-            }
+            Task::Trash(paths) => self.trash(paths),
+            Task::Rename(pairs) => self.rename(pairs),
+            Task::Gather { files, folder } => self.gather(files, folder),
+            Task::Scatter { pairs, folder } => self.scatter(pairs, folder),
+            Task::Link { files, to } => self.link(files, to),
+            Task::Spread(folders) => Finished {
+                problems: self.each(folders, PathBuf::as_path, |_, folder| permissions::spread(folder)),
+                ..Finished::default()
+            },
             Task::Delete(paths) => Finished {
                 problems: self.each(paths, PathBuf::as_path, |_, path| files::delete(path)),
                 ..Finished::default()
@@ -298,22 +427,11 @@ impl Worker {
                 }
             }
             Task::MoveBack(pairs) => {
-                let mut created = Vec::new();
-                let mut moved = Vec::new();
-                let problems = self.each(
-                    pairs,
-                    |(from, _)| from,
-                    |worker, (from, to)| {
-                        files::move_to(from, to, worker)?;
-                        created.push(to.clone());
-                        moved.push((to.clone(), from.clone()));
-                        Ok(())
-                    },
-                );
+                let (moved, problems) = self.move_pairs(pairs);
                 Finished {
                     problems,
+                    created: moved.iter().map(|(place, _)| place.clone()).collect(),
                     undo: (!moved.is_empty()).then_some(Task::MoveBack(moved)),
-                    created,
                     ..Finished::default()
                 }
             }

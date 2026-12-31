@@ -11,7 +11,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use zip::{AesMode, CompressionMethod, DateTime, ZipArchive, ZipWriter, result::ZipError, write::SimpleFileOptions};
 
 use super::{
-    Failure, Item, Password, damaged,
+    Failure, Item, Level, Password, Recipe, damaged,
     pack::{SharedWatcher, Source, SourceFile},
     unpack::{Details, Unpacker},
 };
@@ -111,14 +111,19 @@ pub fn extract(archive: &Path, password: Option<&Password>, unpacker: &mut Unpac
 pub fn pack(
     output: BufWriter<File>,
     sources: &[Source],
-    password: Option<&Password>,
+    recipe: &Recipe,
     watcher: &SharedWatcher,
 ) -> io::Result<BufWriter<File>> {
     use std::os::unix::fs::MetadataExt;
     let mut writer = ZipWriter::new(output);
+    let (method, level) = match recipe.level {
+        Level::Store => (CompressionMethod::Stored, None),
+        level => (CompressionMethod::Deflated, Some(level.step().into())),
+    };
     for source in sources {
         let mut options = SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Deflated)
+            .compression_method(method)
+            .compression_level(level)
             .unix_permissions(source.data.mode())
             .large_file(source.data.len() >= LARGE_FILE_BYTES);
         if let Some(time) = source.data.modified().ok().and_then(clock_time) {
@@ -128,7 +133,7 @@ pub fn pack(
             writer.add_directory(source.name.as_str(), options).map_err(io_error)?;
             continue;
         }
-        if let Some(password) = password {
+        if let Some(password) = &recipe.password {
             options = options.with_aes_encryption(AesMode::Aes256, password.text());
         }
         if source.data.is_symlink() {

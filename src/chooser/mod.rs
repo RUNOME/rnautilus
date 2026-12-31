@@ -38,6 +38,8 @@ pub struct Choice {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChooserRequest {
     pub title: String,
+    /// The window that asks, in the way of the desktop portal.
+    pub parent: String,
     /// What the button says that accepts the files.
     pub accept_label: String,
     pub purpose: Purpose,
@@ -113,9 +115,10 @@ pub fn read_answer(mut child: Child) -> io::Result<Option<ChooserAnswer>> {
 }
 
 /// Asks for a folder and waits for the answer, which is nothing if the user changed their mind.
-pub fn ask_for_folder(title: &str, accept_label: &str, start: &Path) -> io::Result<Option<PathBuf>> {
+pub fn ask_for_folder(parent: &str, title: &str, accept_label: &str, start: &Path) -> io::Result<Option<PathBuf>> {
     let request = ChooserRequest {
         title: title.to_owned(),
+        parent: parent.to_owned(),
         accept_label: accept_label.to_owned(),
         purpose: Purpose::OpenFolders,
         takes_many: false,
@@ -148,7 +151,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         Ok(_) => {}
         Err(error) => tracing::warn!(%error, "Lost the program that asked for files"),
     };
-    rtk::window::run(options, |waker| ChooserWindow::new(request, waker, wait_for_end))?;
+    let parent = request.parent.clone();
+    rtk::window::run_dialog(options, &parent, |waker| {
+        ChooserWindow::new(request, waker, wait_for_end)
+    })?;
     Ok(())
 }
 

@@ -10,13 +10,14 @@ use std::{
     time::SystemTime,
 };
 
+use lzma_rust2::LzmaOptions;
 use sevenz_rust2::{
     ArchiveEntry, ArchiveReader, ArchiveWriter, EncoderConfiguration, EncoderMethod, Error, NtTime, SourceReader,
     encoder_options::{AesEncoderOptions, EncoderOptions, Lzma2Options},
 };
 
 use super::{
-    Failure, Item, Password, Recipe, damaged,
+    Failure, Item, Level, Password, Recipe, damaged,
     pack::{SharedWatcher, Source, SourceFile},
     unpack::{Details, Unpacker},
 };
@@ -24,9 +25,9 @@ use super::{
 /// Files are packed together up to this size, which makes many small ones much smaller.
 const BLOCK_BYTES: u64 = 64 * 1024 * 1024;
 const PART_BYTES: u64 = 16 * 1024 * 1024;
-const LEVEL: u32 = 6;
-/// Each one needs about a hundred megabytes.
-const MAX_THREADS: usize = 4;
+const MAX_THREADS: u32 = 4;
+/// The highest level needs most of this for a single thread.
+const MAX_MEMORY_KIB: u32 = 1024 * 1024;
 /// Where 7-Zip keeps the mode of a file among the attributes that Windows uses.
 const MODE_SHIFT: u32 = 16;
 const HAS_MODE: u32 = 0x8000;
@@ -134,6 +135,17 @@ fn entry_of(source: &Source) -> ArchiveEntry {
     entry
 }
 
+fn packing_method(level: Level) -> EncoderConfiguration {
+    if level == Level::Store {
+        return EncoderConfiguration::new(EncoderMethod::COPY);
+    }
+    let thread_memory = LzmaOptions::with_preset(level.step()).get_memory_usage();
+    let threads = thread::available_parallelism().map_or(1, |count| count.get() as u32);
+    let threads = threads.min(MAX_THREADS).min(MAX_MEMORY_KIB / thread_memory).max(1);
+    let packing = Lzma2Options::from_level_mt(level.step(), threads, PART_BYTES);
+    EncoderConfiguration::new(EncoderMethod::LZMA2).with_options(EncoderOptions::Lzma2(packing))
+}
+
 pub fn pack(
     output: BufWriter<File>,
     sources: &[Source],
@@ -141,10 +153,7 @@ pub fn pack(
     watcher: &SharedWatcher,
 ) -> io::Result<BufWriter<File>> {
     let mut writer = ArchiveWriter::new(output).map_err(io_error)?;
-    let threads = thread::available_parallelism().map_or(1, |count| count.get().min(MAX_THREADS));
-    let packing = Lzma2Options::from_level_mt(LEVEL, threads as u32, PART_BYTES);
-    let packing = EncoderConfiguration::new(EncoderMethod::LZMA2).with_options(EncoderOptions::Lzma2(packing));
-    let mut methods = vec![packing];
+    let mut methods = vec![packing_method(recipe.level)];
     if let Some(password) = &recipe.password {
         methods.insert(0, AesEncoderOptions::new(password.text().into()).into());
     }

@@ -13,14 +13,10 @@ use lzma_rust2::{XzOptions, XzReader, XzWriter};
 use tar::{Archive, Builder, EntryType, Header};
 
 use super::{
-    Item, Packing,
+    Item, Level, Packing,
     pack::{SharedWatcher, Source, SourceFile},
     unpack::{Details, Unpacker},
 };
-
-const XZ_LEVEL: u32 = 6;
-/// Is about as small as gzip makes files, and many times as fast.
-const ZSTD_LEVEL: i32 = 6;
 
 fn unpacked<'a>(source: impl Read + 'a, packing: Packing) -> io::Result<Box<dyn Read + 'a>> {
     let source = BufReader::new(source);
@@ -100,24 +96,25 @@ pub fn pack(
     output: BufWriter<File>,
     sources: &[Source],
     packing: Packing,
+    level: Level,
     watcher: &SharedWatcher,
 ) -> io::Result<BufWriter<File>> {
     match packing {
         Packing::Plain => write_all(output, sources, watcher),
         Packing::Gzip => {
-            let packer = GzEncoder::new(output, flate2::Compression::default());
+            let packer = GzEncoder::new(output, flate2::Compression::new(level.step()));
             write_all(packer, sources, watcher)?.finish()
         }
         Packing::Bzip2 => {
-            let packer = BzEncoder::new(output, bzip2::Compression::default());
+            let packer = BzEncoder::new(output, bzip2::Compression::best());
             write_all(packer, sources, watcher)?.finish()
         }
         Packing::Xz => {
-            let packer = XzWriter::new(output, XzOptions::with_preset(XZ_LEVEL))?;
+            let packer = XzWriter::new(output, XzOptions::with_preset(level.step()))?;
             write_all(packer, sources, watcher)?.finish()
         }
         Packing::Zstd => {
-            let packer = zstd::Encoder::new(output, ZSTD_LEVEL)?;
+            let packer = zstd::Encoder::new(output, level.zstd_step())?;
             write_all(packer, sources, watcher)?.finish()
         }
     }

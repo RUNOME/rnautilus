@@ -1,30 +1,16 @@
 //! Starts other programs for files.
 
 use std::{
-    io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
+    process::Command,
 };
 
-use rtk::apps::App;
+use rtk::{
+    apps::{App, is_in_path, start},
+    file_apps::FileApps,
+};
 
-/// Starts a program that lives on after the window closes.
-fn start(command: &mut Command) -> io::Result<()> {
-    use std::os::unix::process::CommandExt;
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .process_group(0)
-        .spawn()?;
-    // The system keeps a finished program around until somebody asks for its result.
-    thread::Builder::new().name("program".to_owned()).spawn(move || {
-        if let Err(error) = child.wait() {
-            tracing::warn!(%error, "A program ended without a result");
-        }
-    })?;
-    Ok(())
-}
+use crate::{app::address, places::Location};
 
 /// Opens files with a program.
 pub fn open_with(app: &App, files: &[PathBuf]) -> Result<(), String> {
@@ -39,7 +25,38 @@ pub fn open_with(app: &App, files: &[PathBuf]) -> Result<(), String> {
 
 pub fn open_terminal(folder: &Path) -> Result<(), String> {
     start(Command::new("runome-console").arg("--working-directory").arg(folder))
-        .map_err(|error| format!("The terminal cannot be opened: {error}"))
+        .map_err(|error| format!("The console cannot be opened: {error}"))
+}
+
+/// Starts a program in a console, where people see what it says.
+pub fn run_program(program: &Path) -> Result<(), String> {
+    let folder = program.parent().unwrap_or(Path::new("/"));
+    let mut command = Command::new("runome-console");
+    command.arg("--working-directory").arg(folder).arg("--").arg(program);
+    start(&mut command).map_err(|error| format!("The program cannot be started: {error}"))
+}
+
+const MAILER: &str = "xdg-email";
+const MAIL_KIND: &str = "x-scheme-handler/mailto";
+
+/// Returns whether there is a program to send files with.
+pub fn can_mail(file_apps: &FileApps) -> bool {
+    is_in_path(MAILER) && !file_apps.for_kind(MAIL_KIND).is_empty()
+}
+
+/// Starts a letter with files.
+pub fn send_mail(files: &[PathBuf]) -> Result<(), String> {
+    let mut command = Command::new(MAILER);
+    for file in files {
+        command.arg("--attach").arg(file);
+    }
+    start(&mut command).map_err(|error| format!("The letter cannot be started: {error}"))
+}
+
+/// Shows a place in a window of its own.
+pub fn open_window_at(location: &Location) -> Result<(), String> {
+    let address = address(location);
+    open_window(Some(Path::new(&address)))
 }
 
 pub fn open_window(folder: Option<&Path>) -> Result<(), String> {

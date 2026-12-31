@@ -1,5 +1,6 @@
 //! Packs files into archives and takes them out again.
 
+mod level;
 mod other;
 mod pack;
 mod seven_zip;
@@ -13,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use level::Level;
 pub use pack::Recipe;
 
 use crate::files::{self, Watcher};
@@ -283,6 +285,7 @@ mod tests {
             files: vec![sample(folder)],
             target: folder.path().join(format!("packed{}", format.ending())),
             format,
+            level: Level::Normal,
             password,
             hides_names,
         }
@@ -365,12 +368,54 @@ mod tests {
     }
 
     #[test]
+    fn a_higher_level_makes_smaller_archives() {
+        const WORDS: [&str; 8] = ["rust", "nail", "window", "folder", "paper", "gives", "takes", "never"];
+        const WORD_COUNT: usize = 60_000;
+        // The words follow each other like in a text that nobody planned.
+        let mut state: u32 = 1;
+        let text: String = (0..WORD_COUNT)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let digits = state >> 24;
+                format!("{}{digits} ", WORDS[(state >> 16) as usize % WORDS.len()])
+            })
+            .collect();
+        for format in ALL {
+            let folder = TestFolder::new(&format!("level-{}", format.ending()));
+            let file = folder.file("text.txt", &text);
+            let sizes: Vec<u64> = format
+                .levels()
+                .iter()
+                .map(|level| {
+                    let target = folder.path().join(format!("{}{}", level.name(), format.ending()));
+                    let work = Recipe {
+                        files: vec![file.clone()],
+                        target: target.clone(),
+                        format,
+                        level: *level,
+                        password: None,
+                        hides_names: false,
+                    };
+                    work.pack(&mut Count::default()).expect("the file can be packed");
+                    let made = extract(&target, &out(&folder), None, &mut Count::default()).expect("it is whole");
+                    assert_eq!(fs::read_to_string(made).expect("the file came back"), text);
+                    fs::metadata(target).expect("the archive exists").len()
+                })
+                .collect();
+            let is_stored = format.levels().first() == Some(&Level::Store);
+            assert!(!is_stored || sizes[0] >= text.len() as u64, "{format:?} {sizes:?}");
+            assert!(sizes.last() <= sizes.first(), "{format:?} {sizes:?}");
+        }
+    }
+
+    #[test]
     fn several_files_get_a_folder_of_their_own() {
         let folder = TestFolder::new("archive-several");
         let work = Recipe {
             files: vec![folder.file("a.txt", "a"), folder.file("b.txt", "b")],
             target: folder.path().join("both.tar.gz"),
             format: Format::Tar(Packing::Gzip),
+            level: Level::Normal,
             password: None,
             hides_names: false,
         };
