@@ -11,8 +11,9 @@ use std::{
 };
 
 use futures::channel::oneshot;
+use runome_settings_daemon::watchdog;
 use serde::{Deserialize, Serialize};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use zbus::{ObjectServer, OwnedObjectPath, Type, as_variant::optional, connection, fdo};
 
 use crate::{
@@ -253,6 +254,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             .build()
             .await?;
         info!("Programs can ask for files");
+        if let Err(error) = watchdog::start(NAME.try_into()?) {
+            warn!(%error, "Nobody notices when the file chooser hangs");
+        }
         file_manager::serve(&session).await?;
         session.closed().await;
         Ok(())

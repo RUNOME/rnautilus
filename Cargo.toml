@@ -1,6 +1,6 @@
 [package]
 name = "rnautilus"
-version = "0.1.0"
+version = "0.1.1"
 description = "The file manager of the RUNOME desktop"
 edition = "2024"
 rust-version = "1.100"
@@ -20,7 +20,7 @@ serde_json = "1"
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
-zbus = "6.10"
+zbus = "6.12"
 sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress", "util", "aes256", "bzip2", "deflate", "ppmd", "zstd", "lz4", "brotli"] }
 zip = { version = "9", default-features = false, features = ["aes-crypto", "bzip2", "deflate", "jiff-1", "lzma", "xz", "zstd"] }
 tar = { version = "0.4", default-features = false }

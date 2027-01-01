@@ -4,9 +4,10 @@ use std::{
     process::Command,
     sync::mpsc::{Receiver, Sender, channel},
     thread,
+    time::Duration,
 };
 
-use rtk::window::Waker;
+use rtk::{programs::output_within, window::Waker};
 
 use super::Address;
 
@@ -69,9 +70,11 @@ fn read_list(text: &str, server: Option<&Address>) -> Vec<Nearby> {
 }
 
 fn list(server: Option<&Address>) -> Vec<Nearby> {
+    /// A server that is off answers nothing at all.
+    const LIMIT: Duration = Duration::from_mins(1);
     let place = server.map_or_else(|| NETWORK.to_owned(), ToString::to_string);
     let facts = format!("{NAME},{TARGET}");
-    let output = Command::new("gio").args(["list", "-a", &facts, &place]).output();
+    let output = output_within(Command::new("gio").args(["list", "-a", &facts, &place]), "", LIMIT);
     match output {
         Ok(output) => {
             if !output.status.success() {
